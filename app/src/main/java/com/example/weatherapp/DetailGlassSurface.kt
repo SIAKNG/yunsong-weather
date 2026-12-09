@@ -34,7 +34,8 @@ internal class DetailGlassSurface private constructor(
     private val backdrop: View? = null,
     sampleBackdrop: Boolean = true,
     private val popupMaterial: PopupGlassMaterial = PopupGlassMaterial.MENU,
-    private val lightTint: Pair<Int, Int>? = null
+    private val lightTint: Pair<Int, Int>? = null,
+    private val capturePopupWindow: Boolean = true
 ) : Drawable() {
     private val density = host.resources.displayMetrics.density
     private val glass = BlurCardView(host.context).apply {
@@ -185,7 +186,7 @@ internal class DetailGlassSurface private constructor(
         val area = Rect(location[0], location[1], location[0] + host.width, location[1] + host.height)
         val window = ownerWindow
         val secure = window != null && window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
-        if (backdrop != null && window != null && !secure && Build.VERSION.SDK_INT >= 26 &&
+        if (capturePopupWindow && backdrop != null && window != null && !secure && Build.VERSION.SDK_INT >= 26 &&
             captureRenderedWindow(window, root, area)
         ) return
         captureWithView(root, area, maskInputs = backdrop != null && (window == null || secure))
@@ -316,10 +317,13 @@ internal class DetailGlassSurface private constructor(
 
         fun install(host: View, radius: Float, backdrop: View? = null, sampleBackdrop: Boolean = true,
                     popupMaterial: PopupGlassMaterial = PopupGlassMaterial.MENU,
-                    lightTint: Pair<Int, Int>? = null): DetailGlassSurface {
-            (host.background as? DetailGlassSurface)?.takeIf { it.backdrop === backdrop && it.popupMaterial == popupMaterial && it.lightTint == lightTint }?.let { return it }
+                    lightTint: Pair<Int, Int>? = null, capturePopupWindow: Boolean = true): DetailGlassSurface {
+            (host.background as? DetailGlassSurface)?.takeIf {
+                it.backdrop === backdrop && it.popupMaterial == popupMaterial && it.lightTint == lightTint &&
+                    it.capturePopupWindow == capturePopupWindow
+            }?.let { return it }
             val padding = intArrayOf(host.paddingLeft, host.paddingTop, host.paddingRight, host.paddingBottom)
-            val material = DetailGlassSurface(host, radius, backdrop, sampleBackdrop, popupMaterial, lightTint)
+            val material = DetailGlassSurface(host, radius, backdrop, sampleBackdrop, popupMaterial, lightTint, capturePopupWindow)
             host.background = material
             host.setPadding(padding[0], padding[1], padding[2], padding[3])
             host.invalidateOutline()

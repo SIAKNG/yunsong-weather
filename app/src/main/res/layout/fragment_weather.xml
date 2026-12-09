@@ -489,7 +489,8 @@
         </com.example.weatherapp.BlurCardView>
 
         <!-- 实时天气详情：风力 / 湿度 / 气压 / 能见度，四个圆角卡片，两行两列（Apple 风格） -->
-        <LinearLayout
+        <com.example.weatherapp.WeatherMetricCardsLayout
+            android:id="@+id/metricCards"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -620,8 +621,8 @@
                     <com.example.weatherapp.PressureGaugeView
                         android:id="@+id/pressureGauge"
                         android:layout_width="match_parent"
-                        android:layout_height="130dp"
-                        android:layout_marginTop="0dp" />
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
                 </com.example.weatherapp.SquareBlurCardView>
 
                 <com.example.weatherapp.SquareBlurCardView
@@ -641,7 +642,7 @@
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
-                    <FrameLayout
+                    <com.example.weatherapp.WindCompassLayout
                         android:layout_width="match_parent"
                         android:layout_height="0dp"
                         android:layout_marginTop="0dp"
@@ -671,7 +672,7 @@
                                 android:textSize="15sp"
                                 android:textStyle="bold" />
                         </com.example.weatherapp.BlurCardView>
-                    </FrameLayout>
+                    </com.example.weatherapp.WindCompassLayout>
 
                     <com.example.weatherapp.HomeWeatherTextView
                         android:id="@+id/tvWindDesc"
@@ -790,7 +791,7 @@
                         android:includeFontPadding="false" />
                 </com.example.weatherapp.SquareBlurCardView>
             </LinearLayout>
-        </LinearLayout>
+        </com.example.weatherapp.WeatherMetricCardsLayout>
 
         <!-- 生活建议：9 个常用场景以和天气卡片一致的玻璃背景呈现。 -->
         <com.example.weatherapp.BlurCardView
@@ -937,12 +938,14 @@
                     android:textSize="20sp"
                     android:textStyle="bold" />
 
-                <TextView
+                <com.example.weatherapp.HomeWeatherTextView
                     android:id="@+id/tvLocationDetail"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textColor="#B3FFFFFF"
-                    android:textSize="10sp"
+                    android:layout_marginTop="2dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:textColor="#E6FFFFFF"
+                    android:textSize="11sp"
                     android:visibility="gone" />
             </LinearLayout>
 

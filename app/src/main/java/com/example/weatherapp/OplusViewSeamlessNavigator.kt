@@ -26,6 +26,7 @@ object OplusViewSeamlessNavigator {
         intent: Intent,
         cornerRadiusDp: Float = DEFAULT_CARD_RADIUS_DP
     ): Boolean {
+        (fragment as? WeatherFragment)?.onWeatherCardOpening(source.id)
         val activity = fragment.activity
         if (activity == null || !source.isAttachedToWindow) {
             fragment.startActivity(intent)

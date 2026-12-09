@@ -88,7 +88,12 @@ class DailyForecastDetailDeviceTest {
     }
 
     @Test fun shared48HourPageKeepsItsWholeWindowAndCurrentTemperature() {
-        ActivityScenario.launch<HourlyForecastDetailActivity>(HourlyForecastDetailActivity.createIntent(context,"北京市",hours(),21.0)).use {scenario ->
+        val forecast = hours().map { it.copy(isHistorical = false) }
+        val previous = forecast.first().copy(time = forecast.first().time - ForecastDetailData.HOUR,
+            temperature = 5.0, isHistorical = true)
+        ActivityScenario.launch<HourlyForecastDetailActivity>(
+            HourlyForecastDetailActivity.createIntent(context, "北京市", listOf(previous) + forecast, 21.0)
+        ).use { scenario ->
             settle()
             scenario.onActivity {a ->
                 val body=a.findViewById<View>(android.R.id.content).findViewWithTag<View>("forecast_page:48h")

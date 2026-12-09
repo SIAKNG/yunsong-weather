@@ -40,6 +40,16 @@ internal object ForecastChartGradient {
         private val entries = HashMap<IntArray, Entry>()
         private var airBounds: List<Double>? = null
         private var airGradient: Shader? = null
+        private var temperatureBounds: List<Double>? = null
+        private var temperatureGradient: Shader? = null
+        fun temperatureShader(min: Double, max: Double, top: Float, bottom: Float): Shader {
+            val bounds = listOf(min, max, top.toDouble(), bottom.toDouble())
+            if (temperatureBounds == bounds) return checkNotNull(temperatureGradient)
+            return ForecastTemperatureColors.gradient(0f, bottom, 0f, top, min, max).also {
+                temperatureBounds = bounds
+                temperatureGradient = it
+            }
+        }
         fun airShader(min: Double, max: Double, top: Float, bottom: Float): Shader {
             val bounds = listOf(min, max, top.toDouble(), bottom.toDouble())
             if (airBounds == bounds) return airGradient!!

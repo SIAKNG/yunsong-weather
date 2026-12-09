@@ -422,6 +422,13 @@ internal class ForecastHoursView(
         val minValue: Double,
         val maxValue: Double
     ) {
+        fun color(track: String, value: Double): Int = when (track) {
+            "温度", "体感" -> ForecastTemperatureColors.color(value)
+            "空气" -> AirQualityScale.color(value)
+            else -> ForecastChartGradient.colorAt(ForecastChartGradient.forTrack(track), y(value),
+                graphTop.toFloat(), graphBottom.toFloat())
+        }
+
         fun y(value: Double): Float {
             val projected = graphBottom -
                 ((value - minValue) / (maxValue - minValue).coerceAtLeast(1.0) *
@@ -638,10 +645,8 @@ internal class ForecastHoursView(
             val value = interpolatedValue(contentX.toFloat(), track.value)
             val secondaryValue = track.secondaryValue?.let { interpolatedValue(contentX.toFloat(), it) }
             val points = buildList {
-                value?.let { add(ForecastPointMarker(g.y(it), if (track.title == "空气") AirQualityScale.color(it)
-                    else ForecastChartGradient.colorAt(ForecastChartGradient.forTrack(track.title), g.y(it), g.graphTop.toFloat(), g.graphBottom.toFloat()))) }
-                secondaryValue?.let { add(ForecastPointMarker(g.y(it), ForecastChartGradient.colorAt(
-                    ForecastChartGradient.temperature, g.y(it), g.graphTop.toFloat(), g.graphBottom.toFloat()))) }
+                value?.let { add(ForecastPointMarker(g.y(it), g.color(track.title, it))) }
+                secondaryValue?.let { add(ForecastPointMarker(g.y(it), ForecastTemperatureColors.color(it))) }
             }
             if (points.isEmpty()) return@mapIndexedNotNull null
             ForecastSelectionGroup(points)
@@ -816,8 +821,13 @@ internal class ForecastHoursView(
             canvas.drawLine(drawLeft.toFloat(), g.top.toFloat(), drawRight.toFloat(), g.top.toFloat(), paint)
 
             fun drawSeries(valueOf: (ForecastHour) -> Double?, colors: IntArray) {
-                paint.shader = if (track.title == "空气") gradientCache.airShader(g.minValue, g.maxValue, g.graphTop.toFloat(), g.graphBottom.toFloat())
-                    else gradientCache.shader(colors, g.graphTop.toFloat(), g.graphBottom.toFloat())
+                val top = g.graphTop.toFloat()
+                val bottom = g.graphBottom.toFloat()
+                paint.shader = when {
+                    track.title == "空气" -> gradientCache.airShader(g.minValue, g.maxValue, top, bottom)
+                    colors === ForecastChartGradient.temperature -> gradientCache.temperatureShader(g.minValue, g.maxValue, top, bottom)
+                    else -> gradientCache.shader(colors, top, bottom)
+                }
                 for (i in start..end) {
                     val value = valueOf(rows[i]) ?: continue
                     val next = rows.getOrNull(i + 1)?.let(valueOf)
@@ -857,14 +867,12 @@ internal class ForecastHoursView(
                 }
                 value?.let {
                     metricLabel(formatValue(track, it), x, (g.top + dp(18)).toFloat(),
-                        if (track.title == "空气") AirQualityScale.color(it) else ForecastChartGradient.colorAt(ForecastChartGradient.forTrack(track.title), g.y(it),
-                            g.graphTop.toFloat(), g.graphBottom.toFloat()), 10.5f,
+                        g.color(track.title, it), 10.5f,
                         emphasis, rows[i].isHistorical)
                 }
                 second?.let {
                     metricLabel("体感 ${formatTemperature(it)}", x, (g.top + dp(34)).toFloat(),
-                        ForecastChartGradient.colorAt(ForecastChartGradient.temperature, g.y(it),
-                            g.graphTop.toFloat(), g.graphBottom.toFloat()), 9.5f, emphasis, rows[i].isHistorical)
+                        ForecastTemperatureColors.color(it), 9.5f, emphasis, rows[i].isHistorical)
                 }
                 if (track.secondaryValue == null && value != null) {
                     when (track.title) {

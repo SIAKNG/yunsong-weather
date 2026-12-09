@@ -6,7 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import org.json.JSONArray
+import org.json.JSONObject
 import android.widget.RemoteViews
 import androidx.work.*
 import java.util.concurrent.Executors
@@ -68,7 +71,7 @@ internal object WeatherWidgets {
         val c=context.applicationContext
         renderThread.execute {WeatherWidgetStore.ids(c).forEach {id ->runCatching{renderOne(c,id)}.onFailure{WeatherWidgetStore.record(c,"组件绘制失败，请检查并恢复");WeatherDiagnostics.event(c,"小组件","桌面绘制失败")}}}
     }
-    internal fun views(c: Context,id: Int,kind: String,width: Int,height: Int): RemoteViews {
+    internal fun views(c: Context,id: Int,kind: String,width: Int,height: Int,maxPixels: Int=Int.MAX_VALUE): RemoteViews {
         val configured=WeatherWidgetStore.isConfigured(c,id)
         val city=WeatherWidgetStore.city(c,id)
         val data=city?.let{WeatherWidgetData.load(c,it)}
@@ -76,19 +79,13 @@ internal object WeatherWidgets {
         val open=activity(c,id,if(configured) MainActivity::class.java else WeatherWidgetActivity::class.java,if(configured) "open" else "edit")
         return RemoteViews(c.packageName,R.layout.weather_widget).apply {
             setViewVisibility(R.id.widgetLoading,if(configured) android.view.View.GONE else android.view.View.VISIBLE)
-            setImageViewBitmap(R.id.widgetImage,if(configured) WeatherWidgetRenderer.renderWidget(c,kind,width,height,city,data,if(kind=="cities") WeatherWidgetStore.cities(c,id).map{it to WeatherWidgetData.load(c,it)} else emptyList(), clockOverlay=showClock)
-                else WeatherWidgetRenderer.renderPlaceholder(c,width,height))
+            setImageViewBitmap(R.id.widgetImage,if(configured) WeatherWidgetRenderer.renderWidget(c,kind,width,height,city,data,if(kind=="cities") WeatherWidgetStore.cities(c,id).map{it to WeatherWidgetData.load(c,it)} else emptyList(), clockOverlay=showClock,maxPixels=maxPixels)
+                else WeatherWidgetRenderer.renderPlaceholder(c,width,height,maxPixels))
             setTextViewText(R.id.widgetLoading,"点击设置城市")
             setContentDescription(R.id.widgetImage,if(configured) WeatherWidgetRenderer.description(c,city,data) else "尚未设置城市，点击编辑")
-            setViewVisibility(R.id.widgetEditArea,if(configured) android.view.View.VISIBLE else android.view.View.GONE)
-            setTextViewText(R.id.widgetEditArea,WeatherWidgetRenderer.updateText(c,data))
-            setTextViewTextSize(R.id.widgetEditArea,android.util.TypedValue.COMPLEX_UNIT_DIP,WeatherWidgetRenderer.timestampSize(kind))
-            val header=WeatherWidgetRenderer.header(c,kind,width,height,city,data)
+            // Draw the timestamp with the card so it uses the same coordinate transform.
+            setViewVisibility(R.id.widgetEditArea, android.view.View.GONE)
             val density=c.resources.displayMetrics.density
-            setViewPadding(R.id.widgetEditArea,(header.stampX*density).toInt(),(header.stampTop*density).toInt(),
-                ((width-header.stampX-header.stampWidth).coerceAtLeast(0f)*density).toInt(),0)
-            // The clock cards and 4×4 place the timestamp in the bitmap coordinate space.
-            if(kind=="large" || showClock) setViewVisibility(R.id.widgetEditArea,android.view.View.GONE)
             setViewVisibility(R.id.widgetClock, if (showClock) android.view.View.VISIBLE else android.view.View.GONE)
             if (showClock) {
                 val clock = WeatherClockWidget.layout(width, height)
@@ -115,12 +112,39 @@ internal object WeatherWidgets {
         val m=AppWidgetManager.getInstance(c)
         val info=m.getAppWidgetInfo(id) ?: return
         val kind=WeatherWidgetCatalog.kind(c,info)
-        val o=m.getAppWidgetOptions(id)
-        val fallback=WeatherWidgetPolicy.size(kind)
-        val w=o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,(fallback.first*72-16)).coerceAtLeast(120)
-        val h=o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,(fallback.second*82-16)).coerceAtLeast(64)
-        m.updateAppWidget(id,views(c,id,kind,w,h))
+        m.updateAppWidget(id, compatibleViews(c, id, kind, m.getAppWidgetOptions(id)))
     }
+
+    internal fun compatibleViews(c: Context, id: Int, kind: String, options: Bundle): RemoteViews {
+        val layout = WeatherWidgetSizing.resolve(options, kind)
+        val maxPixels = WeatherWidgetSizing.bitmapBudget(c.resources.displayMetrics, layout.variantCount)
+        fun render(size: WeatherWidgetSizing.Size) = views(c, id, kind, size.width, size.height, maxPixels)
+        if (WeatherDiagnostics.activeSession(c) != 0L) {
+            val sizes = layout.exact.map(WeatherWidgetSizing::renderSize).ifEmpty {
+                listOf(layout.portrait, layout.landscape).distinct()
+            }
+            val details = JSONArray()
+            sizes.forEach { size ->
+                val w = size.width.coerceIn(120, 600).toFloat()
+                val h = size.height.coerceIn(64, 700).toFloat()
+                val scale = WeatherWidgetSizing.bitmapScale(w, h, c.resources.displayMetrics.density, maxPixels)
+                details.put(JSONObject()
+                    .put("width_dp", size.width).put("height_dp", size.height)
+                    .put("bitmap_width_px", kotlin.math.round(w * scale).toInt())
+                    .put("bitmap_height_px", kotlin.math.round(h * scale).toInt()))
+            }
+            WeatherDiagnostics.event(c, "小组件", "桌面布局尺寸", JSONObject()
+                .put("template", kind).put("sizes", details).put("sizing", if (layout.exact.isEmpty()) "orientation" else "exact")
+                .put("scale_type", "fitCenter").put("original_artwork", WeatherWidgetArtwork.isBundled(c)))
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && layout.exact.isNotEmpty()) {
+            RemoteViews(layout.exact.associateWith { render(WeatherWidgetSizing.renderSize(it)) })
+        } else {
+            val portrait = render(layout.portrait)
+            if (layout.landscape == layout.portrait) portrait else RemoteViews(render(layout.landscape), portrait)
+        }
+    }
+
     fun schedule(c: Context) {
         WeatherWidgetRecoveryAlarm.schedule(c)
         WeatherWidgetCalendarAlarm.schedule(c)

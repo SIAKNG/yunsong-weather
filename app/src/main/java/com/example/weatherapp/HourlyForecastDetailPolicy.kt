@@ -20,7 +20,12 @@ internal object HourlyForecastDetailPolicy {
     /** 焦点列的数值需要显著大于普通列，但仍不挤占相邻 26dp 小时列。 */
     const val HIGHLIGHTED_METRIC_SCALE = 1.72f
 
-    fun window(rows: List<ForecastHour>): List<ForecastHour> = rows.take(POINT_COUNT)
+    fun window(rows: List<ForecastHour>): List<ForecastHour> {
+        val start = rows.firstOrNull { !it.isHistorical }?.time ?: return rows.takeLast(1)
+        val past = rows.lastOrNull { it.isHistorical && it.time in (start - ForecastDetailData.HOUR) until start }
+        val end = start + POINT_COUNT * ForecastDetailData.HOUR
+        return listOfNotNull(past) + rows.filter { !it.isHistorical && it.time in start until end }.take(POINT_COUNT)
+    }
 
     fun initialIndex(points: List<ForecastHour>): Int =
         points.indexOfFirst { !it.isHistorical }.takeIf { it >= 0 } ?: 0

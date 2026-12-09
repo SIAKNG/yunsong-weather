@@ -3,15 +3,13 @@ package com.example.weatherapp
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.View
 
 // 每日温度范围条（参考图片效果）：
 // 一条半透明深色空轨道，按当天最低/最高温在全局温度刻度上的位置，
-// 用黄→橙红渐变填充中间一段；今天的条上还有一个白点标记当前实时温度
+// 按摄氏温度着色；今天的条上还有一个白点标记当前实时温度
 class TempBarView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -35,7 +33,7 @@ class TempBarView @JvmOverloads constructor(
     }
     // 不依赖软件层阴影，避免列表滚动时掉帧；用一条低透明度偏移线营造轻微立体感。
     private val fillShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(34, 28, 45, 82)
+        color = Color.argb(42, 28, 45, 82)
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -77,22 +75,22 @@ class TempBarView @JvmOverloads constructor(
         canvas.drawLine(left, cy, right, cy, trackPaint)
 
         val span = (maxTemp - minTemp).toFloat()
-        if (span <= 0f || high <= low) return
+        if (span <= 0f || high < low) return
         val lx = left + (low - minTemp) / span * (right - left)
         val rx = left + (high - minTemp) / span * (right - left)
-        if (rx - lx < stroke) return
-
-        // 更明亮的暖色填充：在半透明天气卡片上仍保持清晰，同时保留柔和边缘。
-        fillPaint.shader = LinearGradient(
-            lx, 0f, rx, 0f,
-            Color.argb(246, 255, 229, 76), Color.argb(246, 255, 111, 62),
-            Shader.TileMode.CLAMP
-        )
-        fillShadowPaint.color = Color.argb(64, 255, 102, 58)
-        fillShadowPaint.strokeWidth = stroke + dp(.5f)
-        canvas.drawLine(lx, cy + dp(1f), rx, cy + dp(1f), fillShadowPaint)
-        canvas.drawLine(lx, cy, rx, cy, fillPaint)
-        fillPaint.shader = null
+        val scaleLow = ForecastTemperatureColors.fromDisplay(context, low.toDouble())
+        val scaleHigh = ForecastTemperatureColors.fromDisplay(context, high.toDouble())
+        if (rx - lx < .5f) {
+            fillPaint.color = ForecastTemperatureColors.color(scaleLow)
+            canvas.drawPoint(lx, cy, fillPaint)
+        } else {
+            fillPaint.color = Color.WHITE
+            fillPaint.shader = ForecastTemperatureColors.gradient(lx, cy, rx, cy, scaleLow, scaleHigh)
+            fillShadowPaint.strokeWidth = stroke + dp(.5f)
+            canvas.drawLine(lx, cy + dp(1f), rx, cy + dp(1f), fillShadowPaint)
+            canvas.drawLine(lx, cy, rx, cy, fillPaint)
+            fillPaint.shader = null
+        }
 
         // 今天的白点：标记当前实时温度在当天范围内的位置
         currentTemp?.let { t ->

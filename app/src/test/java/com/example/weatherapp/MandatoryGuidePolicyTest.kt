@@ -37,4 +37,11 @@ class MandatoryGuidePolicyTest {
         assertFalse(UserApiConfiguration.Config(source=WeatherSettings.SOURCE_QWEATHER,caiyunToken="fixture").hasPrimary())
         assertTrue(UserApiConfiguration.Config(source=WeatherSettings.SOURCE_QWEATHER,qweatherHost="demo.qweatherapi.com",qweatherApiKey="fixture").hasPrimary())
     }
+
+    @Test fun deniedLocationDoesNotTurnAWeatherRefreshIntoANetworkError() {
+        assertEquals("刷新成功", WeatherAccessFeedback.refreshResult(false, true, true, true))
+        assertEquals(WeatherAccessFeedback.LOCATION_NEEDED, WeatherAccessFeedback.refreshResult(false, false, true))
+        assertEquals(WeatherAccessFeedback.SAVED_LOCATION_UNAVAILABLE,
+            WeatherAccessFeedback.refreshResult(false, false, true, true))
+    }
 }

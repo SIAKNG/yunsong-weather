@@ -4,10 +4,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Typeface
 import android.view.View
 import java.io.Serializable
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -175,13 +175,21 @@ class LifeAdviceGridView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
-    private val iconColor = Color.argb(248, 255, 255, 255)
+    private val labelMetrics = Paint.FontMetrics()
+    private val iconSize get() = dp(36f)
+    private val titleGap get() = dp(1f)
+    private val statusGap get() = dp(15f)
+    private val verticalPadding get() = dp(3f)
 
     fun setAdvice(value: List<LifeAdviceItem>) { items = value.distinctBy { it.key }; requestLayout(); invalidate() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val rows = ((items.size + 2) / 3).coerceAtLeast(1)
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), resolveSize(dp(rows * 82f).toInt(), heightMeasureSpec))
+        advicePaint.textSize = resources.homeWeatherSp(11.5f)
+        advicePaint.getFontMetrics(labelMetrics)
+        val textHeight = labelMetrics.descent - labelMetrics.ascent
+        val rowHeight = iconSize + titleGap + statusGap + 2f * (textHeight + verticalPadding)
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), resolveSize(ceil(rowHeight * rows).toInt(), heightMeasureSpec))
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -190,24 +198,33 @@ class LifeAdviceGridView @JvmOverloads constructor(
         val col = width / 3f
         val row = height / ((items.size + 2) / 3).coerceAtLeast(1).toFloat()
         val textSize = resources.homeWeatherSp(11.5f)
-        fun drawLabel(label: String, x: Float, y: Float) {
+        advicePaint.textSize = textSize
+        advicePaint.getFontMetrics(labelMetrics)
+        val textHeight = labelMetrics.descent - labelMetrics.ascent
+        val textBlockHeight = 2f * textHeight + titleGap + statusGap
+        val labelWidth = (col - dp(10f)).coerceAtLeast(1f)
+        val iconDiameter = minOf(iconSize, labelWidth, row - textBlockHeight - 2f * verticalPadding)
+        if (iconDiameter <= 0f) return
+        val rowInset = (row - iconDiameter - textBlockHeight) / 2f
+
+        fun drawLabel(label: String, x: Float, top: Float) {
             advicePaint.textSize = textSize
-            val available = (col - dp(10f)).coerceAtLeast(1f)
             val measured = advicePaint.measureText(label)
-            if (measured > available) advicePaint.textSize = textSize * available / measured
-            canvas.drawText(label, x, y, advicePaint)
+            if (measured > labelWidth) advicePaint.textSize = textSize * labelWidth / measured
+            val scale = advicePaint.textSize / textSize
+            val baseline = top + textHeight * (1f - scale) / 2f - labelMetrics.ascent * scale
+            canvas.drawText(label, x, baseline, advicePaint)
         }
         items.forEachIndexed { index, item ->
             val cx = col * (index % 3 + .5f)
-            val top = row * (index / 3)
-            val iconCenterY = top + row * .31f
-            // 一级宫格保持轻量线稿，不再为每个图标额外铺设圆角底框。
-            LifeAdviceIcon.draw(canvas, context, item.key, cx, iconCenterY, dp(12.6f), iconColor)
-            // 主页仅显示和风返回的文字分类；点击整卡可查看每项完整原始建议文本。
+            val contentTop = row * (index / 3) + rowInset
+            val titleTop = contentTop + iconDiameter + titleGap
+            LifeAdviceIcon.draw(canvas, context, item.key, cx, contentTop + iconDiameter / 2f, iconDiameter / 2f)
             advicePaint.color = Color.WHITE
-            drawLabel(item.title, cx, top + row * .66f)
+            drawLabel(item.title, cx, titleTop)
+
             advicePaint.color = Color.argb(188, 255, 255, 255)
-            drawLabel(item.level, cx, top + row * .89f)
+            drawLabel(item.level, cx, titleTop + textHeight + statusGap)
         }
     }
 
@@ -240,7 +257,6 @@ class LifeAdviceStripView @JvmOverloads constructor(
             }
             val badge = LifeAdviceIconView(context).apply {
                 adviceKey = item.key
-                iconColor = statusColor
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(statusColor, if (dark) 48 else 32))
                     cornerRadius = dp(10).toFloat()
@@ -267,345 +283,39 @@ class LifeAdviceStripView @JvmOverloads constructor(
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }
 
-/**
- * 生活建议统一线性图标集。
- *
- * 旧版本混用多套 SVG，且 q10～q13 会回退成带数字的圆点，放在同一宫格或列表里
- * 显得粗细、留白和语义都不一致。这里全部改为同一套圆角线稿，并为和风 16 个
- * 标准生活指数及本地兜底类别绘制对应图形；未知类别也有中性的建议图标，不再显示编号。
- */
+/** Original, layered artwork shared by the home card, advice list and detail strips. */
 internal object LifeAdviceIcon {
-    private const val BASE_RADIUS = 16f
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.85f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val softFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val path = Path()
+    private val artwork = android.util.LruCache<Int, android.graphics.Bitmap>(18)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    fun draw(
-        canvas: Canvas,
-        @Suppress("UNUSED_PARAMETER") context: Context,
-        key: String,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-        color: Int
-    ) {
+    @androidx.annotation.DrawableRes
+    internal fun resource(key: String): Int = when (key) {
+        "q1", "sport" -> R.drawable.advice_art_sport
+        "q2", "wash" -> R.drawable.advice_art_wash
+        "q3", "dress" -> R.drawable.advice_art_shirt
+        "q4", "fish" -> R.drawable.advice_art_fish
+        "q5", "sun" -> R.drawable.advice_art_sun
+        "q6", "travel" -> R.drawable.advice_art_trip
+        "q7", "allergy" -> R.drawable.advice_art_pollen
+        "q8", "comfort" -> R.drawable.advice_art_comfort
+        "q9", "cold" -> R.drawable.advice_art_cold
+        "q10" -> R.drawable.advice_art_air
+        "q11" -> R.drawable.advice_art_cooler
+        "q12" -> R.drawable.advice_art_glasses
+        "q13" -> R.drawable.advice_art_makeup
+        "q14" -> R.drawable.advice_art_drying
+        "q15", "traffic" -> R.drawable.advice_art_traffic
+        "q16" -> R.drawable.advice_art_sunscreen
+        "mold" -> R.drawable.advice_art_mold
+        else -> R.drawable.advice_art_general
+    }
+
+    fun draw(canvas: Canvas, context: Context, key: String, cx: Float, cy: Float, radius: Float) {
         if (radius <= 0f) return
-        stroke.color = color
-        softFill.color = Color.argb(
-            (Color.alpha(color) * 0.16f).roundToInt(),
-            Color.red(color), Color.green(color), Color.blue(color)
-        )
-        canvas.save()
-        canvas.translate(cx, cy)
-        val scale = (radius / BASE_RADIUS).coerceAtLeast(0.01f)
-        canvas.scale(scale, scale)
-        when (semanticFor(key)) {
-            Semantic.SPORT -> drawSport(canvas)
-            Semantic.WASH -> drawCar(canvas, withDrops = true)
-            Semantic.DRESS -> drawDress(canvas)
-            Semantic.FISH -> drawFish(canvas)
-            Semantic.UV -> drawSun(canvas)
-            Semantic.TRAVEL -> drawTravel(canvas)
-            Semantic.ALLERGY -> drawAllergy(canvas)
-            Semantic.COMFORT -> drawComfort(canvas)
-            Semantic.COLD -> drawCold(canvas)
-            Semantic.AIR -> drawAir(canvas)
-            Semantic.AIR_CONDITIONER -> drawAirConditioner(canvas)
-            Semantic.SUNGLASSES -> drawSunglasses(canvas)
-            Semantic.MAKEUP -> drawMakeup(canvas)
-            Semantic.DRYING -> drawDrying(canvas)
-            Semantic.TRAFFIC -> drawCar(canvas, withDrops = false)
-            Semantic.SUNSCREEN -> drawSunscreen(canvas)
-            Semantic.MOLD -> drawMold(canvas)
-            Semantic.GENERIC -> drawGenericAdvice(canvas)
-        }
-        canvas.restore()
-    }
-
-    private enum class Semantic {
-        SPORT, WASH, DRESS, FISH, UV, TRAVEL, ALLERGY, COMFORT, COLD, AIR,
-        AIR_CONDITIONER, SUNGLASSES, MAKEUP, DRYING, TRAFFIC, SUNSCREEN, MOLD, GENERIC
-    }
-
-    private fun semanticFor(key: String): Semantic = when (key) {
-        "q1", "sport" -> Semantic.SPORT
-        "q2", "wash" -> Semantic.WASH
-        "q3", "dress" -> Semantic.DRESS
-        "q4", "fish" -> Semantic.FISH
-        "q5", "sun" -> Semantic.UV
-        "q6", "travel" -> Semantic.TRAVEL
-        "q7", "allergy" -> Semantic.ALLERGY
-        "q8", "comfort" -> Semantic.COMFORT
-        "q9", "cold" -> Semantic.COLD
-        "q10" -> Semantic.AIR
-        "q11" -> Semantic.AIR_CONDITIONER
-        "q12" -> Semantic.SUNGLASSES
-        "q13" -> Semantic.MAKEUP
-        "q14" -> Semantic.DRYING
-        "q15", "traffic" -> Semantic.TRAFFIC
-        "q16" -> Semantic.SUNSCREEN
-        "mold" -> Semantic.MOLD
-        else -> Semantic.GENERIC
-    }
-
-    private fun outlinedPath(canvas: Canvas, build: Path.() -> Unit) {
-        path.reset()
-        path.build()
-        canvas.drawPath(path, stroke)
-    }
-
-    private fun filledPath(canvas: Canvas, build: Path.() -> Unit) {
-        path.reset()
-        path.build()
-        canvas.drawPath(path, softFill)
-        canvas.drawPath(path, stroke)
-    }
-
-    private fun roundedPanel(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, corner: Float) {
-        canvas.drawRoundRect(left, top, right, bottom, corner, corner, softFill)
-        canvas.drawRoundRect(left, top, right, bottom, corner, corner, stroke)
-    }
-
-    private fun drawSport(canvas: Canvas) {
-        canvas.drawCircle(0f, 0f, 10f, softFill)
-        canvas.drawCircle(0f, 0f, 10f, stroke)
-        canvas.drawArc(-10f, -10f, 10f, 10f, -62f, 124f, false, stroke)
-        canvas.drawArc(-10f, -10f, 10f, 10f, 118f, 124f, false, stroke)
-        canvas.drawArc(-8f, -5f, 8f, 11f, 198f, 142f, false, stroke)
-        canvas.drawLine(-8f, -4f, 8f, 4f, stroke)
-    }
-
-    private fun drawCar(canvas: Canvas, withDrops: Boolean) {
-        filledPath(canvas) {
-            moveTo(-12f, 3f)
-            lineTo(-9f, -4f)
-            quadTo(-8f, -7f, -4f, -7f)
-            lineTo(5f, -7f)
-            quadTo(8f, -7f, 10f, -4f)
-            lineTo(12f, 3f)
-            lineTo(12f, 8f)
-            lineTo(-12f, 8f)
-            close()
-        }
-        canvas.drawCircle(-7f, 8f, 2.6f, stroke)
-        canvas.drawCircle(7f, 8f, 2.6f, stroke)
-        canvas.drawLine(-5f, -2f, 4f, -2f, stroke)
-        if (withDrops) {
-            drawDrop(canvas, -8f, -12f, .72f)
-            drawDrop(canvas, 0f, -14f, .72f)
-            drawDrop(canvas, 8f, -12f, .72f)
-        }
-    }
-
-    private fun drawDress(canvas: Canvas) {
-        filledPath(canvas) {
-            moveTo(-6f, -12f)
-            quadTo(-3f, -8f, 0f, -8f)
-            quadTo(3f, -8f, 6f, -12f)
-            lineTo(10f, -8f)
-            lineTo(14f, -5f)
-            lineTo(9f, 1f)
-            lineTo(6f, -1f)
-            lineTo(6f, 12f)
-            lineTo(-6f, 12f)
-            lineTo(-6f, -1f)
-            lineTo(-9f, 1f)
-            lineTo(-14f, -5f)
-            lineTo(-10f, -8f)
-            close()
-        }
-    }
-
-    private fun drawFish(canvas: Canvas) {
-        filledPath(canvas) {
-            moveTo(-11f, 0f)
-            cubicTo(-5f, -8f, 5f, -8f, 11f, 0f)
-            cubicTo(5f, 8f, -5f, 8f, -11f, 0f)
-            close()
-        }
-        outlinedPath(canvas) {
-            moveTo(-11f, 0f)
-            lineTo(-15f, -6f)
-            lineTo(-15f, 6f)
-            close()
-        }
-        canvas.drawCircle(5f, -2f, 1.2f, softFill)
-        canvas.drawCircle(5f, -2f, 1.2f, stroke)
-        canvas.drawArc(-15f, -15f, -3f, -3f, 23f, 165f, false, stroke)
-    }
-
-    private fun drawSun(canvas: Canvas) {
-        canvas.drawCircle(0f, 0f, 5.2f, softFill)
-        canvas.drawCircle(0f, 0f, 5.2f, stroke)
-        val rays = arrayOf(
-            floatArrayOf(0f, -13f, 0f, -9f), floatArrayOf(0f, 13f, 0f, 9f),
-            floatArrayOf(-13f, 0f, -9f, 0f), floatArrayOf(13f, 0f, 9f, 0f),
-            floatArrayOf(-9f, -9f, -6.5f, -6.5f), floatArrayOf(9f, -9f, 6.5f, -6.5f),
-            floatArrayOf(-9f, 9f, -6.5f, 6.5f), floatArrayOf(9f, 9f, 6.5f, 6.5f)
-        )
-        rays.forEach { canvas.drawLine(it[0], it[1], it[2], it[3], stroke) }
-    }
-
-    private fun drawTravel(canvas: Canvas) {
-        roundedPanel(canvas, -11f, -7f, 11f, 11f, 3f)
-        canvas.drawLine(-4f, -7f, -4f, -11f, stroke)
-        canvas.drawLine(4f, -7f, 4f, -11f, stroke)
-        canvas.drawLine(-4f, -11f, 4f, -11f, stroke)
-        canvas.drawLine(-4f, 0f, 4f, 0f, stroke)
-        canvas.drawCircle(-6f, 13f, 1.3f, stroke)
-        canvas.drawCircle(6f, 13f, 1.3f, stroke)
-    }
-
-    private fun drawAllergy(canvas: Canvas) {
-        canvas.drawCircle(0f, 0f, 3.2f, softFill)
-        canvas.drawCircle(0f, 0f, 3.2f, stroke)
-        arrayOf(-8f to 0f, 8f to 0f, 0f to -8f, 0f to 8f, -5.8f to -5.8f, 5.8f to -5.8f).forEach { (x, y) ->
-            canvas.drawCircle(x, y, 3.3f, stroke)
-        }
-        canvas.drawCircle(10f, 8f, 1f, stroke)
-        canvas.drawCircle(14f, 4f, .8f, stroke)
-    }
-
-    private fun drawComfort(canvas: Canvas) {
-        canvas.drawCircle(0f, 0f, 11f, softFill)
-        canvas.drawCircle(0f, 0f, 11f, stroke)
-        canvas.drawCircle(-4f, -2f, .9f, stroke)
-        canvas.drawCircle(4f, -2f, .9f, stroke)
-        canvas.drawArc(-6f, -1f, 6f, 8f, 18f, 144f, false, stroke)
-    }
-
-    private fun drawCold(canvas: Canvas) {
-        roundedPanel(canvas, -3.2f, -12f, 3.2f, 6f, 3.2f)
-        canvas.drawLine(0f, -7f, 0f, 8f, stroke)
-        canvas.drawCircle(0f, 9f, 4.6f, softFill)
-        canvas.drawCircle(0f, 9f, 4.6f, stroke)
-        canvas.drawLine(9f, -9f, 9f, -1f, stroke)
-        canvas.drawLine(5.5f, -5f, 12.5f, -5f, stroke)
-        canvas.drawLine(6.5f, -7.5f, 11.5f, -2.5f, stroke)
-        canvas.drawLine(11.5f, -7.5f, 6.5f, -2.5f, stroke)
-    }
-
-    private fun drawAir(canvas: Canvas) {
-        outlinedPath(canvas) {
-            moveTo(-13f, -7f)
-            cubicTo(-8f, -12f, -3f, -2f, 4f, -7f)
-            cubicTo(8f, -10f, 10f, -9f, 12f, -8f)
-        }
-        outlinedPath(canvas) {
-            moveTo(-14f, 0f)
-            cubicTo(-8f, -5f, -2f, 5f, 7f, 0f)
-            cubicTo(10f, -2f, 12f, -1f, 14f, 1f)
-        }
-        outlinedPath(canvas) {
-            moveTo(-10f, 8f)
-            cubicTo(-5f, 4f, 1f, 12f, 8f, 7f)
-        }
-        canvas.drawCircle(13f, -8f, 1f, stroke)
-    }
-
-    private fun drawAirConditioner(canvas: Canvas) {
-        roundedPanel(canvas, -12f, -12f, 12f, 12f, 5f)
-        canvas.drawCircle(0f, 0f, 2f, softFill)
-        canvas.drawCircle(0f, 0f, 2f, stroke)
-        repeat(3) { index ->
-            canvas.save()
-            canvas.rotate(index * 120f)
-            outlinedPath(canvas) {
-                moveTo(2f, -2f)
-                cubicTo(9f, -7f, 9f, 1f, 3f, 4f)
-            }
-            canvas.restore()
-        }
-    }
-
-    private fun drawSunglasses(canvas: Canvas) {
-        roundedPanel(canvas, -13f, -5f, -2f, 5f, 3f)
-        roundedPanel(canvas, 2f, -5f, 13f, 5f, 3f)
-        canvas.drawLine(-2f, -1f, 2f, -1f, stroke)
-        canvas.drawLine(-13f, -2f, -16f, -5f, stroke)
-        canvas.drawLine(13f, -2f, 16f, -5f, stroke)
-    }
-
-    private fun drawMakeup(canvas: Canvas) {
-        canvas.drawCircle(-5f, 2f, 7.5f, softFill)
-        canvas.drawCircle(-5f, 2f, 7.5f, stroke)
-        canvas.drawLine(-10f, -7f, 1f, -7f, stroke)
-        roundedPanel(canvas, 5f, -10f, 10f, 7f, 1.5f)
-        filledPath(canvas) {
-            moveTo(5f, -10f)
-            lineTo(10f, -10f)
-            lineTo(8.5f, -14f)
-            lineTo(6.5f, -14f)
-            close()
-        }
-        canvas.drawLine(5f, 2f, 10f, 2f, stroke)
-    }
-
-    private fun drawDrying(canvas: Canvas) {
-        canvas.drawCircle(-9f, -9f, 3f, softFill)
-        canvas.drawCircle(-9f, -9f, 3f, stroke)
-        canvas.drawLine(-9f, -15f, -9f, -13f, stroke)
-        canvas.drawLine(-15f, -9f, -13f, -9f, stroke)
-        canvas.drawLine(-5f, -13f, -4f, -14f, stroke)
-        canvas.drawLine(-13f, -13f, -14f, -14f, stroke)
-        outlinedPath(canvas) {
-            moveTo(1f, -5f)
-            quadTo(1f, -10f, 5f, -10f)
-            quadTo(9f, -10f, 9f, -5f)
-            moveTo(-5f, -2f)
-            lineTo(15f, -2f)
-            moveTo(-3f, -1f)
-            lineTo(-10f, 10f)
-            lineTo(10f, 10f)
-            close()
-        }
-    }
-
-    private fun drawSunscreen(canvas: Canvas) {
-        roundedPanel(canvas, -7f, -6f, 7f, 12f, 3f)
-        roundedPanel(canvas, -4f, -12f, 4f, -7f, 1.5f)
-        canvas.drawCircle(0f, 3f, 2.5f, stroke)
-        canvas.drawLine(-4f, 3f, -2.8f, 3f, stroke)
-        canvas.drawLine(4f, 3f, 2.8f, 3f, stroke)
-        canvas.drawLine(0f, -1f, 0f, -.3f, stroke)
-        canvas.drawLine(0f, 6.3f, 0f, 7f, stroke)
-    }
-
-    private fun drawMold(canvas: Canvas) {
-        roundedPanel(canvas, -12f, -10f, 12f, 12f, 4f)
-        canvas.drawCircle(-5f, -3f, 2f, stroke)
-        canvas.drawCircle(3f, 1f, 2.5f, stroke)
-        canvas.drawCircle(7f, -5f, 1.4f, stroke)
-        canvas.drawLine(-7f, 7f, 7f, 7f, stroke)
-        canvas.drawLine(-7f, 3f, -7f, 7f, stroke)
-    }
-
-    private fun drawGenericAdvice(canvas: Canvas) {
-        roundedPanel(canvas, -11f, -11f, 11f, 11f, 6f)
-        canvas.drawCircle(-3f, -2f, 1f, stroke)
-        canvas.drawCircle(3f, -2f, 1f, stroke)
-        canvas.drawArc(-6f, -1f, 6f, 7f, 18f, 144f, false, stroke)
-        canvas.drawLine(0f, -16f, 0f, -13f, stroke)
-        canvas.drawLine(-16f, 0f, -13f, 0f, stroke)
-        canvas.drawLine(16f, 0f, 13f, 0f, stroke)
-    }
-
-    private fun drawDrop(canvas: Canvas, x: Float, y: Float, scale: Float) {
-        canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(scale, scale)
-        filledPath(canvas) {
-            moveTo(0f, -5f)
-            cubicTo(-4f, 0f, -4f, 3f, 0f, 5f)
-            cubicTo(4f, 3f, 4f, 0f, 0f, -5f)
-            close()
-        }
-        canvas.restore()
+        val id = resource(key)
+        val image = artwork.get(id) ?: android.graphics.BitmapFactory.decodeResource(context.resources, id)
+            ?.also { artwork.put(id, it) } ?: return
+        canvas.drawBitmap(image, null, android.graphics.RectF(cx - radius, cy - radius, cx + radius, cy + radius), paint)
     }
 }
 
@@ -615,14 +325,12 @@ class LifeAdviceIconView @JvmOverloads constructor(
 ) : View(context, attrs) {
     var adviceKey: String = ""
         set(value) { field = value; invalidate() }
-    var iconColor: Int = Color.rgb(52, 92, 126)
-        set(value) { field = value; invalidate() }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         LifeAdviceIcon.draw(
             canvas, context, adviceKey, width / 2f, height / 2f,
-            kotlin.math.min(width, height) * .30f, iconColor
+            kotlin.math.min(width, height) * .42f
         )
     }
 }

@@ -45,12 +45,12 @@ internal object WeatherInfoWidgetRenderer {
         while(ColorUtils.calculateContrast(Color.WHITE,v)<5.0) v=ColorUtils.blendARGB(v,Color.rgb(22,38,66),.12f)
         v
     }.toIntArray()
-    fun render(context: Context,kind: String,width: Int,height: Int,city: CityPage?,data: WidgetWeather?,cities: List<Pair<CityPage,WidgetWeather?>> = emptyList(),audit: MutableList<Element>?=null): Bitmap {
+    fun render(context: Context,kind: String,width: Int,height: Int,city: CityPage?,data: WidgetWeather?,cities: List<Pair<CityPage,WidgetWeather?>> = emptyList(),audit: MutableList<Element>?=null,maxPixels: Int=Int.MAX_VALUE): Bitmap {
         val w=width.coerceIn(120,600).toFloat();val h=height.coerceIn(64,700).toFloat()
-        val scale=min(context.resources.displayMetrics.density,min(900f/w,1050f/h))
+        val scale=WeatherWidgetSizing.bitmapScale(w,h,context.resources.displayMetrics.density,maxPixels)
         val bitmap=Bitmap.createBitmap((w*scale).roundToInt(),(h*scale).roundToInt(),Bitmap.Config.ARGB_8888)
         val canvas=Canvas(bitmap);canvas.scale(scale,scale)
-        val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val cityCount=cities.size.coerceIn(2,3)
         val surfaceColors=if(kind=="cities") (0 until cityCount).map{i->colors(cities.getOrNull(i)?.second ?: if(i==0) data else null)} else listOf(colors(data))
         WeatherWidgetSurface.draw(canvas,w,h,surfaceColors)

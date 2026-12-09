@@ -31,6 +31,7 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
     private var completion: ((Boolean) -> Unit)? = null
     private var reminder: ReminderType? = null
     private var waitingForSystemSettings = false
+    private var userRequestedLocation = false
 
     private val foregroundLocation = activity.registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -40,14 +41,14 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
     ) { continueFlow() }
 
     fun requestColdStart(onLocationReady: () -> Unit, onFinished: () -> Unit) {
-        requestForegroundLocation {
+        start(listOf(Need.FOREGROUND_LOCATION, Need.DEVICE_LOCATION)) {
             onLocationReady()
             requestNotifications { onFinished() }
         }
     }
 
     fun requestForegroundLocation(onFinished: (Boolean) -> Unit) {
-        start(listOf(Need.FOREGROUND_LOCATION, Need.DEVICE_LOCATION), done = onFinished)
+        start(listOf(Need.FOREGROUND_LOCATION, Need.DEVICE_LOCATION), userRequestedLocation = true, done = onFinished)
     }
 
     fun requestNotifications(onFinished: (Boolean) -> Unit) {
@@ -56,7 +57,7 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
 
     fun requestForReminder(type: ReminderType, onFinished: (Boolean) -> Unit) {
         WeatherNotificationCenter.ensureChannels(activity)
-        start(listOf(Need.NOTIFICATIONS, Need.REMINDER_CHANNEL), type, onFinished)
+        start(listOf(Need.NOTIFICATIONS, Need.REMINDER_CHANNEL), type, done = onFinished)
     }
 
     fun canEnableReminder(type: ReminderType): Boolean {
@@ -70,7 +71,14 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
         continueFlow()
     }
 
-    private fun start(required: List<Need>, type: ReminderType? = null, done: (Boolean) -> Unit) {
+    private fun start(
+        required: List<Need>,
+        type: ReminderType? = null,
+        userRequestedLocation: Boolean = false,
+        done: (Boolean) -> Unit
+    ) {
+        if (completion != null) return
+        this.userRequestedLocation = userRequestedLocation
         needs = required
         reminder = type
         attempted.clear()
@@ -89,7 +97,13 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
             return
         }
         attempted += next
-        showExplanation(next)
+        if (next == Need.FOREGROUND_LOCATION) {
+            if (!shouldOpenSettings(next)) requestNeed(next, openSettings = false)
+            else if (userRequestedLocation) requestNeed(next, openSettings = true)
+            else continueFlow()
+        } else {
+            showExplanation(next)
+        }
     }
 
     private fun prerequisitesMet(need: Need): Boolean = when (need) {
@@ -100,7 +114,7 @@ class WeatherPermissionCoordinator(private val activity: ComponentActivity) {
 
     private fun showExplanation(need: Need) {
         val (title, message) = when (need) {
-            Need.FOREGROUND_LOCATION -> "允许定位" to "允许云松天气使用位置信息后，可查看当前位置的天气。你也可以手动添加城市。"
+            Need.FOREGROUND_LOCATION -> return
             Need.DEVICE_LOCATION -> "开启系统定位" to "云松天气已有定位权限，请打开手机的「位置信息」开关。"
             Need.NOTIFICATIONS -> "允许天气通知" to "打开云松天气的通知开关，即可接收预警、降雨和每日天气预报等提醒。"
             Need.REMINDER_CHANNEL -> "开启${reminder?.channelLabel}" to "云松天气的通知已开启，请再打开「${reminder?.channelLabel}」的通知开关。"

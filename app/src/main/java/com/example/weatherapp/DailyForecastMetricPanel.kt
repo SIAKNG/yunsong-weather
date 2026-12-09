@@ -6,9 +6,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
-import android.graphics.drawable.ColorDrawable
-import android.widget.PopupWindow
-import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -17,6 +14,24 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal const val DAILY_METRIC_PICKER_TAG = "daily_metric_picker"
+
+internal fun LinearLayout.styleForecastChartCard(dark: Boolean) {
+    val density = resources.displayMetrics.density
+    val radius = 24f * density
+    orientation = LinearLayout.VERTICAL
+    setPadding((6 * density).roundToInt(), (14 * density).roundToInt(),
+        (6 * density).roundToInt(), (10 * density).roundToInt())
+    if (dark) {
+        background = GradientDrawable().apply {
+            setColor(Color.argb(28, 255, 255, 255))
+            cornerRadius = radius
+        }
+    } else {
+        DetailGlassSurface.install(this, radius, sampleBackdrop = false,
+            lightTint = Color.rgb(234, 236, 240) to Color.rgb(225, 228, 233))
+    }
+    foreground = WeatherFrostedBorderDrawable(density, 24f, dark)
+}
 
 internal enum class DailyForecastMetric(
     val title: String,
@@ -64,7 +79,7 @@ internal class DailyForecastMetricPanel(
     private val secondary = ContextCompat.getColor(context,R.color.text_secondary)
     private val textPalette = ForecastSelectionPalette(primary, primary, dark, ContextCompat.getColor(context,R.color.light_card_surface))
     private val slots = ForecastDayHistoryPolicy.slots(day.date,day.hours)
-    private var metricPopup: PopupWindow? = null
+    private var metricPopup: ForecastMetricMenu? = null
     private val metricPicker = TextView(context)
     private val reading = TextView(context)
     private val meta = TextView(context)
@@ -78,20 +93,7 @@ internal class DailyForecastMetricPanel(
     init {
         orientation = VERTICAL
         tag = "daily_metric_panel"
-        val panel = LinearLayout(context).apply {
-            orientation=VERTICAL;setPadding(dp(6),dp(14),dp(6),dp(10))
-            val radius = dp(24).toFloat()
-            if (dark) {
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(28, 255, 255, 255))
-                    cornerRadius = radius
-                }
-            } else {
-                DetailGlassSurface.install(this, radius, sampleBackdrop = false,
-                    lightTint = Color.rgb(234, 236, 240) to Color.rgb(225, 228, 233))
-                foreground = WeatherFrostedBorderDrawable(resources.displayMetrics.density, 24f, false)
-            }
-        }
+        val panel = LinearLayout(context).apply { styleForecastChartCard(dark) }
         reading.apply {tag="daily_metric_reading";textSize=22f;typeface=Typeface.DEFAULT_BOLD;setTextColor(primary);includeFontPadding=false;setPadding(dp(8),0,dp(8),0)}
         meta.apply {tag="daily_metric_meta";textSize=12f;setTextColor(secondary);setPadding(dp(8),dp(6),dp(8),dp(6));minLines=2}
         val header = LinearLayout(context).apply {
@@ -100,29 +102,8 @@ internal class DailyForecastMetricPanel(
         }
         header.addView(reading, LayoutParams(0, -2, 1f))
         metricPicker.apply {
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(primary)
-            useCompactDetailCapsule()
+            styleForecastMetricPicker()
             setOnClickListener { openMetricPicker() }
-            if (dark) {
-                SettingsGlassStyle.decorate(this, radiusDp = DETAIL_CAPSULE_RADIUS_DP, action = true)
-            } else {
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.WHITE, Color.rgb(245, 245, 245))
-                ).apply {
-                    cornerRadius = dp(DETAIL_CAPSULE_RADIUS_DP.toInt()).toFloat()
-                    setStroke(dp(1), Color.WHITE)
-                }
-                setTextColor(primary)
-                elevation = dp(3).toFloat()
-                outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-                if (android.os.Build.VERSION.SDK_INT >= 28) {
-                    outlineAmbientShadowColor = Color.argb(90, 48, 48, 48)
-                    outlineSpotShadowColor = Color.argb(62, 48, 48, 48)
-                }
-            }
             tag = DAILY_METRIC_PICKER_TAG
         }
         header.addView(metricPicker, LayoutParams(-2, -2))
@@ -171,8 +152,7 @@ internal class DailyForecastMetricPanel(
 
     private fun select(metric: DailyForecastMetric) {
         selectedMetric=metric;onMetricChanged?.invoke(metric.name)
-        metricPicker.text = metric.title + " ▾"
-        metricPicker.contentDescription = "选择图表指标，当前为" + metric.title
+        metricPicker.bindForecastMetric(metric)
         val previousTime=selectedTime
         chart.setForecastSeries(metric,slots.map {it.time}.toLongArray(),slots.map {metric.value(it) ?: Double.NaN}.toDoubleArray(),slots.map {metric.secondary(it) ?: Double.NaN}.toDoubleArray())
         chart.selectTime(previousTime)
@@ -182,58 +162,12 @@ internal class DailyForecastMetricPanel(
 
     private fun openMetricPicker() {
         if (metricPopup?.isShowing == true) return
-        val backdrop = rootView
-        val options = LinearLayout(context).apply { orientation = VERTICAL }
-        val rowHeight = maxOf(dp(44), (resources.weatherSp(15f) * 1.4f).roundToInt() + dp(14))
-        val width = (backdrop.width - dp(32)).coerceAtLeast(dp(132)).coerceAtMost(dp(164))
-        val height = (rowHeight * DailyForecastMetric.entries.size + dp(12))
-            .coerceAtMost((backdrop.height / 2).coerceAtLeast(dp(148)))
-        val scroll = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = false
-            setPadding(0, dp(6), 0, dp(6))
-            addView(options, android.widget.FrameLayout.LayoutParams(-1, -2))
-        }
-        val popup = PopupWindow(scroll, width, height, true).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            isOutsideTouchable = true
-            elevation = dp(10).toFloat()
-        }
-        DailyForecastMetric.entries.forEach { item ->
-            options.addView(TextView(context).apply {
-                val selected = item == selectedMetric
-                val ink = if (selected) primary else secondary
-                text = item.title
-                tag = "daily_metric:" + item.name
-                textSize = 15f
-                gravity = Gravity.CENTER_VERTICAL
-                setPaddingRelative(dp(14), 0, dp(14), 0)
-                setTextColor(ink)
-                compoundDrawablePadding = dp(10)
-                val icon = ContextCompat.getDrawable(context, item.icon)?.mutate()?.apply { setTint(ink) }
-                setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon, null)
-                if (selected) {
-                    typeface = Typeface.DEFAULT_BOLD
-                    background = GradientDrawable().apply {
-                        setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(primary, if (dark) 25 else 16))
-                        cornerRadius = dp(8).toFloat()
-                    }
-                }
-                isSelected = selected
-                isFocusable = true
-                setOnClickListener {
-                    select(item)
-                    popup.dismiss()
-                }
-            }, LayoutParams(-1, rowHeight))
-        }
-        SettingsGlassStyle.decoratePopup(scroll, backdrop, material = PopupGlassMaterial.CHART_MENU)
-        metricPopup = popup
-        popup.setOnDismissListener { metricPopup = null }
-        popup.showAsDropDown(metricPicker, metricPicker.width - width, dp(4))
+        metricPopup = showForecastMetricMenu(metricPicker, selectedMetric, "daily_metric:",
+            onDismissed = { metricPopup = null }, onSelect = ::select)
     }
 
     override fun onDetachedFromWindow() {
-        metricPopup?.dismiss()
+        metricPopup?.dismissImmediately()
         super.onDetachedFromWindow()
     }
 }

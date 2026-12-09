@@ -94,9 +94,6 @@ class LifeAdviceActivity : WeatherActivity() {
         val head = LinearLayout(this@LifeAdviceActivity).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(LifeAdviceIconView(this@LifeAdviceActivity).apply {
             adviceKey = item.key
-            // 二级页中图标线稿、图标底框和右侧等级共用同一等级色；仅用品型
-            // 中性指数在 LifeAdviceStatusStyle 中回退到中性提示色。
-            iconColor = statusColor
             // 每个图标均置于同尺寸的圆角色块内；以等级语义色的低透明度填充，
             // 既统一不同图形的视觉占位，也不压过标题和状态文字。
             background = GradientDrawable().apply {

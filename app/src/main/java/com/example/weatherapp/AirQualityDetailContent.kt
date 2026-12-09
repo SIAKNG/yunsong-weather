@@ -60,6 +60,7 @@ internal class AirQualityDetailContent(
             "AQI 色阶：优 0–50 · 良 51–100 · 轻度 101–150 · 中度 151–200"
         val chartValue = findViewById<TextView>(R.id.tvAqiHourlyValue)
         val chartAdvice = findViewById<TextView>(R.id.tvAqiHourlyAdvice)
+        findViewById<TextView>(R.id.tvAqiFutureTrend).text = AirQualityForecastTrend.describe(future, now)
         chart = findViewById<AqiHourlyBarChartView>(R.id.aqiHourlyChart).apply {
             onSelectionChanged = { point ->
                 val time = Calendar.getInstance().apply { timeInMillis = point.timeMillis }

@@ -112,6 +112,14 @@ class MainActivity : WeatherActivity(), WeatherUiHost {
 
     private var firstHomeFrame = false
     private var initialSampleCity: CityPage? = null
+
+    internal fun isDefaultLocationPage(page: CityPage): Boolean = initialSampleCity == page
+
+    private fun showInitialLocationPermissionNotice() {
+        if (initialSampleCity != null && !WeatherPermissionCoordinator.hasForegroundLocation(this)) {
+            toast(HomeLocationFallback.DEFAULT_NOTICE)
+        }
+    }
     internal var homeContentReadyForDraw = false
         private set
 
@@ -225,9 +233,9 @@ class MainActivity : WeatherActivity(), WeatherUiHost {
         })
 
         // 恢复上次保存的城市；定位城市排第一位，保证每次进入默认显示定位城市
-        cityPages.addAll(loadCities())
+        cityPages.addAll(loadCities().filter(HomeLocationFallback::hasCoordinates))
         if (cityPages.isEmpty()) {
-            val sample = CityPage("北京", 116.407, 39.904, isCurrentLocation = false)
+            val sample = HomeLocationFallback.defaultCity
             initialSampleCity = sample
             cityPages.add(sample)
         }
@@ -264,11 +272,18 @@ class MainActivity : WeatherActivity(), WeatherUiHost {
         if(index>=0 && ::pager.isInitialized) pager.setCurrentItem(index,false)
     }
 
+    internal fun requestLocationPermissionFromHome() {
+        permissionCoordinator.requestForegroundLocation { locationReady ->
+            if (locationReady) requestHomeLocation()
+        }
+    }
+
     private fun requestInitialPermissions() {
         if (initialPermissionFlowStarted || isFinishing || isDestroyed) return
         initialPermissionFlowStarted = true
         permissionCoordinator.requestColdStart(onLocationReady = {
             initialLocationPermissionChecked = true
+            showInitialLocationPermissionNotice()
             pager.post { requestHomeLocation() }
         }) {
             WeatherBackgroundScheduler.schedule(this)
@@ -786,10 +801,11 @@ class MainActivity : WeatherActivity(), WeatherUiHost {
         if (cityPages.any { it.isCurrentLocation } && lastLocationRecoverySession >= 0) return
         val session = WeatherForegroundSession.current
         val granted = WeatherPermissionCoordinator.hasForegroundLocation(this)
-        val ready = granted && foregroundLocation.isEnabled()
+        if (!granted) return
+        val ready = foregroundLocation.isEnabled()
         val shouldRetry = lastLocationRecoverySession != session || (ready && !lastLocationRecoveryReady)
         lastLocationRecoveryReady = ready
-        if (automaticLocationInProgress || (!shouldRetry && !(userRefresh && granted))) return
+        if (automaticLocationInProgress || (!shouldRetry && !userRefresh)) return
         lastLocationRecoverySession = session
         getLocation()
     }
@@ -865,7 +881,8 @@ class MainActivity : WeatherActivity(), WeatherUiHost {
                 return@request
             }
             foregroundLocation.reverseGeocode(location) { name, detail ->
-                if (isFinishing || isDestroyed || wasStopped) {
+                if (isFinishing || isDestroyed || wasStopped ||
+                    !WeatherPermissionCoordinator.hasForegroundLocation(this)) {
                     onDone(null)
                     return@reverseGeocode
                 }

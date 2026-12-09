@@ -58,6 +58,13 @@ class AqiBarView @JvmOverloads constructor(
         return true
     }
 
+    internal fun finishEntryAnimation() {
+        entryAnimator?.cancel()
+        entryAnimator = null
+        shownProgress = targetProgress
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()

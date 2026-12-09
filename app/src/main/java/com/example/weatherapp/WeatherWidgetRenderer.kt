@@ -102,18 +102,18 @@ internal object WeatherWidgetRenderer {
             else if(compact) nameBaseline+2f else if(stacked) nameBaseline+3f else nameBaseline+smallPaint.fontMetrics.ascent
         return Header(name,fitSize,x,nameBaseline,stampX,stampTop,if(large) stampWidth else (right-stampX).coerceAtLeast(1f),available)
     }
-    fun renderPlaceholder(context: Context,widthDp: Int,heightDp: Int): Bitmap =
-        renderInternal(context,"",widthDp,heightDp,null,null,false,true)
+    fun renderPlaceholder(context: Context,widthDp: Int,heightDp: Int,maxPixels: Int=Int.MAX_VALUE): Bitmap =
+        renderInternal(context,"",widthDp,heightDp,null,null,false,true,maxPixels=maxPixels)
     fun render(context: Context,kind: String,widthDp: Int,heightDp: Int,city: CityPage?,data: WidgetWeather?,cities: List<Pair<CityPage,WidgetWeather?>> = emptyList(),now: Long=System.currentTimeMillis()): Bitmap =
         if(WeatherInfoWidgetRenderer.supports(kind)) WeatherInfoWidgetRenderer.render(context,kind,widthDp,heightDp,city,data,cities) else renderInternal(context,kind,widthDp,heightDp,city,data,true,now=now)
     fun renderWidget(context: Context,kind: String,widthDp: Int,heightDp: Int,city: CityPage?,data: WidgetWeather?,cities: List<Pair<CityPage,WidgetWeather?>> = emptyList(),audit: MutableList<WeatherInfoWidgetRenderer.Element>?=null,
-                     clockOverlay: Boolean=false,now: Long=System.currentTimeMillis()): Bitmap =
-        if(WeatherInfoWidgetRenderer.supports(kind)) WeatherInfoWidgetRenderer.render(context,kind,widthDp,heightDp,city,data,cities,audit) else renderInternal(context,kind,widthDp,heightDp,city,data,kind=="large",audit=audit,clockOverlay=clockOverlay,now=now)
+                     clockOverlay: Boolean=false,now: Long=System.currentTimeMillis(),maxPixels: Int=Int.MAX_VALUE): Bitmap =
+        if(WeatherInfoWidgetRenderer.supports(kind)) WeatherInfoWidgetRenderer.render(context,kind,widthDp,heightDp,city,data,cities,audit,maxPixels) else renderInternal(context,kind,widthDp,heightDp,city,data,true,audit=audit,clockOverlay=clockOverlay,now=now,maxPixels=maxPixels)
     private fun renderInternal(context: Context,kind: String,widthDp: Int,heightDp: Int,city: CityPage?,data: WidgetWeather?,showFooter: Boolean,placeholder: Boolean=false,audit: MutableList<WeatherInfoWidgetRenderer.Element>?=null,
-                               clockOverlay: Boolean=false,now: Long=System.currentTimeMillis()): Bitmap {
+                               clockOverlay: Boolean=false,now: Long=System.currentTimeMillis(),maxPixels: Int=Int.MAX_VALUE): Bitmap {
         val w=widthDp.coerceIn(120,600).toFloat();val h=heightDp.coerceIn(64,700).toFloat()
         val pad=contentInset(widthDp,heightDp,kind)
-        val scale=min(context.resources.displayMetrics.density,min(900f/w,1050f/h))
+        val scale=WeatherWidgetSizing.bitmapScale(w,h,context.resources.displayMetrics.density,maxPixels)
         val bitmap=Bitmap.createBitmap((w*scale).roundToInt(),(h*scale).roundToInt(),Bitmap.Config.ARGB_8888)
         val c=Canvas(bitmap);c.scale(scale,scale)
         val night=data?.night ?: (data?.sky?.contains("NIGHT")==true || java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) !in 6..17)
@@ -123,7 +123,7 @@ internal object WeatherWidgetRenderer {
                 value=androidx.core.graphics.ColorUtils.blendARGB(value,Color.rgb(22,38,66),.12f)
             value
         }.toIntArray()
-        val p=Paint(Paint.ANTI_ALIAS_FLAG)
+        val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         WeatherWidgetSurface.draw(c,w,h,listOf(colors))
         if(placeholder) return bitmap
         fun font(size: Float,bold: Boolean=false) {p.textSize=size;p.typeface=Typeface.create("sans-serif",if(bold) Typeface.BOLD else Typeface.NORMAL)}
@@ -268,6 +268,7 @@ internal object WeatherWidgetRenderer {
             footer("暂无更新");return bitmap
         }
         val d=data
+        val currentSky = WeatherInfoWidgetRenderer.displaySky(d)
         val updated=updateText(context,d)
         val today=SimpleDateFormat("yyyy-MM-dd",Locale.CHINA).format(Date())
         val day=d.days.firstOrNull{it.date.take(10)==today}
@@ -294,9 +295,9 @@ internal object WeatherWidgetRenderer {
         }
         if(kind=="compact" || h<110) {
             val tight=h<74
-            val weather=compactWeather(context,w,h,d.sky)
+            val weather=compactWeather(context,w,h,currentSky)
             cityHeader()
-            icon(d.sky,weather.centerX-weather.iconSize*.5f,weather.iconTop,weather.iconSize)
+            icon(currentSky,weather.centerX-weather.iconSize*.5f,weather.iconTop,weather.iconSize)
             val preferredSize=if(tight) COMPACT_MAIN*.82f else COMPACT_MAIN
             val main=temp(d.temperature)
             val caption="体感 ${temp(d.feels)}"
@@ -304,7 +305,7 @@ internal object WeatherWidgetRenderer {
             font(preferredSize,true);val preferredMainWidth=p.measureText(main)
             font(preferredSize*.4f);val preferredCaptionWidth=p.measureText(caption)
             font(weather.labelSize)
-            val weatherLabelWidth=p.measureText(WeatherText.skyconToText(d.sky))
+            val weatherLabelWidth=p.measureText(WeatherText.skyconToText(currentSky))
             val bodyRight=weather.centerX-weatherLabelWidth*.5f-4f
             val available=(bodyRight-pad-gap).coerceAtLeast(1f)
             val fit=min(1f,available/(preferredMainWidth+preferredCaptionWidth).coerceAtLeast(1f))
@@ -326,7 +327,7 @@ internal object WeatherWidgetRenderer {
             val captionBounds=Rect();p.getTextBounds(caption,0,caption.length,captionBounds)
             text(caption,pad+mainWidth+gap,h-pad-captionBounds.bottom,captionSize,
                 alpha=(255f*.80f).roundToInt(),maxWidth=(bodyRight-pad-mainWidth-gap).coerceAtLeast(1f))
-            text(WeatherText.skyconToText(d.sky),weather.centerX,weather.labelBaseline,weather.labelSize,
+            text(WeatherText.skyconToText(currentSky),weather.centerX,weather.labelBaseline,weather.labelSize,
                 maxWidth=(w-weather.centerX-7f)*2f,align=Paint.Align.CENTER)
             footer(updated);return bitmap
         }
@@ -342,10 +343,10 @@ internal object WeatherWidgetRenderer {
             val rangeBaseline=h-pad-rangeBounds.bottom
             val groupShift=rangeBaseline-(h-24f)
             val weatherIconSize=39f
-            val weatherInk=iconInk(context,d.sky,weatherIconSize)
-            font(rangeSize);val labelInk=Rect();val condition=WeatherText.skyconToText(d.sky);p.getTextBounds(condition,0,condition.length,labelInk)
+            val weatherInk=iconInk(context,currentSky,weatherIconSize)
+            font(rangeSize);val labelInk=Rect();val condition=WeatherText.skyconToText(currentSky);p.getTextBounds(condition,0,condition.length,labelInk)
             val weatherCenter=w-pad-max(weatherInk.width(),labelInk.width().toFloat())*.5f
-            icon(d.sky,weatherCenter-weatherIconSize*.5f,pad-weatherInk.top,weatherIconSize)
+            icon(currentSky,weatherCenter-weatherIconSize*.5f,pad-weatherInk.top,weatherIconSize)
             text(condition,weatherCenter,pad+weatherInk.height()+8f-labelInk.top,rangeSize,
                 maxWidth=(w-weatherCenter-7f)*2f,align=Paint.Align.CENTER)
             font(SQUARE_MAIN,true);val mainWidth=p.measureText(main)
@@ -371,14 +372,15 @@ internal object WeatherWidgetRenderer {
         val conditionSize=(if(large) 18f else if(shortHeader) 14f else 15f)*1.2f*(if(large) 1f else WIDE_TEXT_SCALE)
         val weatherSize=(if(large) 44f else if(shortHeader) 32f else 34f)*1.2f
         font(conditionSize)
-        val condition=WeatherText.skyconToText(d.sky)
+        val condition=WeatherText.skyconToText(currentSky)
         val labelWidth=p.measureText(condition).coerceAtMost(w*.35f)
-        val weatherTop=(if(large) header.baseline+8f else pad)-iconInk(context,d.sky,weatherSize).top
-        icon(d.sky,w-pad-labelWidth-7-weatherSize,weatherTop,weatherSize)
+        val weatherTop=(if(large) header.baseline+8f else pad)-iconInk(context,currentSky,weatherSize).top
+        icon(currentSky,w-pad-labelWidth-7-weatherSize,weatherTop,weatherSize)
         val conditionBounds=Rect();p.getTextBounds(condition,0,condition.length,conditionBounds)
         val conditionBaseline=weatherTop+weatherSize*.5f-(conditionBounds.top+conditionBounds.bottom)*.5f
         text(condition,w-pad,conditionBaseline,conditionSize,maxWidth=w*.35f,align=Paint.Align.RIGHT)
         val denseHeader=(weekly || kind=="wide") && h<172
+        val extraSpacing = if (weekly) ((h - 172f) * .30f).coerceIn(0f, 22f) else 0f
         val tempY=if(large) (if(shortLarge) 88f else 96f) else if(shortHeader) 63f else if(denseHeader) 71f else 77f
         val tempSize=if(large) LARGE_MAIN else if(shortHeader) 42f else if(weekly) 50f else 48f
         // 2-row cards keep main, 40% feels and high/low aligned; large feels uses its own row.
@@ -404,7 +406,7 @@ internal object WeatherWidgetRenderer {
             val rangeBounds=Rect();p.getTextBounds(lowAndHigh,0,lowAndHigh.length,rangeBounds)
             text(lowAndHigh,w-pad,feelsBottom-rangeBounds.bottom,rangeSize,maxWidth=rangeWidth+1f,align=Paint.Align.RIGHT)
         } else {
-            alignedTemperatureRow(tempY,if(shortHeader) WIDE_MAIN*42f/46f else WIDE_MAIN)
+            alignedTemperatureRow(tempY+extraSpacing,if(shortHeader) WIDE_MAIN*42f/46f else WIDE_MAIN)
         }
         fun forecastItem(label: String,sky: String?,value: String,center: Float,step: Float,
             bottom: Float,timeSize: Float,valueSize: Float,iconSize: Float) {

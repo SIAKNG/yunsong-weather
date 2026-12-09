@@ -80,9 +80,9 @@ class WeatherWidgetDeviceTest {
                     assertEquals(4,(view as android.view.ViewGroup).childCount)
                     assertTrue(view.findViewById<View>(R.id.widgetEditArea).hasOnClickListeners())
                     val stamp=view.findViewById<android.widget.TextView>(R.id.widgetEditArea)
-                    val expectedSize=android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP,if(kind=="compact") 9f else 10f,c.resources.displayMetrics)
-                    assertEquals("Native timestamp must use the reviewed per-template size",expectedSize,stamp.textSize,.1f)
-                    assertFalse("Timestamp must not contain separator dots",stamp.text.toString().contains(" · "))
+                    assertEquals("The timestamp is rendered in the same bitmap as the card",View.GONE,stamp.visibility)
+                    assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                        view.findViewById<android.widget.ImageView>(R.id.widgetImage).scaleType)
                     val reviewedHeader=WeatherWidgetRenderer.header(c,kind,w,h,beijing,data)
                     if(kind=="compact" || kind=="square") {
                         assertEquals("Small widgets put the timestamp below the city",reviewedHeader.x,reviewedHeader.stampX,.1f)

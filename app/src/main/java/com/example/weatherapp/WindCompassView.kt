@@ -36,7 +36,7 @@ class WindCompassView @JvmOverloads constructor(
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = dp(2.5f)
+        strokeWidth = 2.5f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -51,22 +51,18 @@ class WindCompassView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        val cx = w / 2f
-        val cy = h / 2f
-        // 刻度环外圈即罗盘区域的真实边界：只留 2dp 安全边距，整体放大
-        val r = min(w, h) / 2f - dp(2f)
-        if (r <= 0f) return
-
-        // 360° 刻度线：密度降低（48 格），四个方向文字直接压在刻度环上，
-        // 文字下方的刻度线隐藏（按文字覆盖的圆心角跳过）
-        val tickOuter = r - dp(1f)
-        val tickInner = r - dp(9f)
-        // 文字中心落在刻度环带上，整体向中心微移一点
-        val labelR = r - dp(4f)
+        val scale = min(width, height) / 112f
+        if (scale <= 0f) return
+        val saved = canvas.save()
+        canvas.translate((width - 112f * scale) / 2f, (height - 112f * scale) / 2f)
+        canvas.scale(scale, scale)
+        val cx = 56f
+        val cy = 56f
         val fm = labelPaint.fontMetrics
+        val halfLabel = maxOf(labelPaint.measureText("北") / 2f, (fm.descent - fm.ascent) / 2f)
+        val labelR = 54f - halfLabel
+        val tickOuter = 53f
+        val tickInner = 46f
         fun textHalfAngle(text: String): Float {
             val half = labelPaint.measureText(text) / 2f
             if (half <= 0f || labelR <= 0f) return 0f
@@ -92,7 +88,7 @@ class WindCompassView @JvmOverloads constructor(
             ) continue
             // 普通刻度更细；东北/东南/西北/西南四个斜向刻度稍粗一点
             val diag = (abs((deg + 45f) % 90f) < 3f) || (abs((deg + 45f) % 90f) > 87f)
-            tickPaint.strokeWidth = if (diag) dp(2.4f) else dp(1.0f)
+            tickPaint.strokeWidth = if (diag) 2.4f else 1.0f
             val rad = Math.toRadians((deg - 90.0))
             val x1 = cx + cos(rad).toFloat() * tickOuter
             val y1 = cy + sin(rad).toFloat() * tickOuter
@@ -115,8 +111,8 @@ class WindCompassView @JvmOverloads constructor(
             val fromRad = Math.toRadians(dir - 90.0)
             val toRad = Math.toRadians(dir + 180.0 - 90.0)
             // 箭头拉长：圆点与箭头头部都落在刻度环带上（与刻度线重合）
-            val fromR = r - dp(4f)
-            val toR = r - dp(1f)
+            val fromR = labelR - halfLabel - 6f
+            val toR = labelR - halfLabel - 2f
             val fx = cx + cos(fromRad).toFloat() * fromR
             val fy = cy + sin(fromRad).toFloat() * fromR
             val tx = cx + cos(toRad).toFloat() * toR
@@ -125,7 +121,7 @@ class WindCompassView @JvmOverloads constructor(
             canvas.drawLine(fx, fy, tx, ty, arrowPaint)
 
             // 箭头头部
-            val headLen = dp(9f)
+            val headLen = 9f
             val angle = Math.atan2((ty - cy).toDouble(), (tx - cx).toDouble())
             val path = Path()
             path.moveTo(tx, ty)
@@ -141,11 +137,11 @@ class WindCompassView @JvmOverloads constructor(
             canvas.drawPath(path, arrowPaint)
 
             // 尾端圆点（风的来向）
-            canvas.drawCircle(fx, fy, dp(5f), dotPaint)
+            canvas.drawCircle(fx, fy, 5f, dotPaint)
         }
-
+        canvas.restoreToCount(saved)
     }
 
-    private fun dp(v: Float): Float = v * resources.displayMetrics.density
-    private fun sp(v: Float): Float = resources.homeWeatherSp(v)
+    private fun sp(v: Float): Float =
+        resources.homeWeatherSp(v) / resources.displayMetrics.density
 }

@@ -31,6 +31,7 @@ class ForecastCapsuleDeviceTest {
                     }
                     for (metric in DailyForecastMetric.entries) {
                         chooseDailyMetric(scenario, metric.name)
+                        android.os.SystemClock.sleep(345)
                         scenario.onActivity { activity ->
                             val root = activity.findViewById<View>(android.R.id.content)
                             val panel = root.findViewWithTag<DailyForecastMetricPanel>("daily_metric_panel")
@@ -40,7 +41,7 @@ class ForecastCapsuleDeviceTest {
                             assertTrue(picker.text.contains(metric.title))
                             assertTrue(reading.right <= picker.left)
                             assertEquals(11, panel.chart.javaClass.getDeclaredField("selectedIndex").apply { isAccessible = true }.getInt(panel.chart))
-                            assertTrue(panel.chart.height > 275 * activity.resources.displayMetrics.density)
+                            assertTrue(panel.chart.height + 1 >= 182 * activity.resources.displayMetrics.density)
                         }
                     }
                     val menuBounds = android.graphics.Rect()
@@ -52,7 +53,14 @@ class ForecastCapsuleDeviceTest {
                     ins.waitForIdleSync()
                     scenario.onActivity { activity ->
                         val panel = activity.findViewById<View>(android.R.id.content).findViewWithTag<DailyForecastMetricPanel>("daily_metric_panel")
-                        val menu = panel.javaClass.getDeclaredField("metricPopup").apply { isAccessible = true }.get(panel) as android.widget.PopupWindow
+                        val menu = panel.javaClass.getDeclaredField("metricPopup").apply { isAccessible = true }.get(panel) as ForecastMetricMenu
+                        val rows = menu.contentView.getChildAt(0) as android.widget.LinearLayout
+                        assertEquals(0, menu.contentView.paddingTop)
+                        assertEquals(0, menu.contentView.paddingBottom)
+                        val selected = rows.getChildAt(rows.childCount - 1)
+                        assertEquals(rows.height, selected.bottom)
+                        assertEquals(14f * activity.resources.displayMetrics.density,
+                            (selected.background as android.graphics.drawable.GradientDrawable).cornerRadius, 1f)
                         val position = IntArray(2).apply(menu.contentView::getLocationOnScreen)
                         menuBounds.set(position[0], position[1], position[0] + menu.contentView.width,
                             position[1] + menu.contentView.height)

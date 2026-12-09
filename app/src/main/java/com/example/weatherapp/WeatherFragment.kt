@@ -111,7 +111,8 @@ class WeatherFragment : Fragment() {
     private var dailyBlurFreeze: DailyBlurFreeze? = null
     private var modeTabWidth = 0
     private var statusBarHeight = 0
-    private var refreshTasks = 0
+    private var refreshGeneration = 0L
+    private var locationUnavailable = false
     private var refreshOk = true
     private var refreshing = false
     private var lastPageRefreshAt = 0L
@@ -364,6 +365,17 @@ class WeatherFragment : Fragment() {
     private var sunEntryGeneration = 0L
     private var aqiEntryGeneration = 0L
     private var uvEntryGeneration = 0L
+    private val indicatorCardReturn = IndicatorCardReturn()
+
+    internal fun onWeatherCardOpening(cardId: Int) {
+        indicatorCardReturn.opened(cardId)
+        when (cardId) {
+            R.id.sunCard -> { sunEntryGeneration = 0L; sunTrack.finishEntryAnimation() }
+            R.id.aqiCard -> { aqiEntryGeneration = 0L; aqiBar.finishEntryAnimation() }
+            R.id.cardUv -> { uvEntryGeneration = 0L; uvBar.finishEntryAnimation() }
+        }
+    }
+
     private var sunIndicatorVisible = false
     private var aqiIndicatorVisible = false
     private var uvIndicatorVisible = false
@@ -421,21 +433,24 @@ class WeatherFragment : Fragment() {
 
     /** 根据滚动后的实际可见状态逐卡播放；每张卡都有独立 generation，异步数据随后到达也可补播。 */
     private fun updateVisibleIndicatorAnimations() {
-        if (!isAdded || !isCurrentPage() || !::sunTrack.isInitialized ||
+        if (!isAdded || !isResumed || !isCurrentPage() || !::sunTrack.isInitialized ||
             !::aqiBar.isInitialized || !::uvBar.isInitialized
         ) return
         val sunVisible = isIndicatorCardVisible(R.id.sunCard)
         val aqiVisible = isIndicatorCardVisible(R.id.aqiCard)
         val uvVisible = isIndicatorCardVisible(R.id.cardUv)
-        if (sunVisible && !sunIndicatorVisible) {
+        val skipSun = indicatorCardReturn.suppressEntry(R.id.sunCard, sunVisible)
+        if (sunVisible && !sunIndicatorVisible && !skipSun) {
             sunEntryGeneration = ++indicatorEntryGeneration
             sunTrack.playEntryAnimation(sunEntryGeneration)
         }
-        if (aqiVisible && !aqiIndicatorVisible) {
+        val skipAqi = indicatorCardReturn.suppressEntry(R.id.aqiCard, aqiVisible)
+        if (aqiVisible && !aqiIndicatorVisible && !skipAqi) {
             aqiEntryGeneration = ++indicatorEntryGeneration
             aqiBar.playEntryAnimation(aqiEntryGeneration)
         }
-        if (uvVisible && !uvIndicatorVisible) {
+        val skipUv = indicatorCardReturn.suppressEntry(R.id.cardUv, uvVisible)
+        if (uvVisible && !uvIndicatorVisible && !skipUv) {
             uvEntryGeneration = ++indicatorEntryGeneration
             uvBar.playEntryAnimation(uvEntryGeneration)
         }
@@ -445,7 +460,7 @@ class WeatherFragment : Fragment() {
     }
 
     private fun playPendingIndicatorEntryAnimation() {
-        if (!isAdded || !isCurrentPage() || !::sunTrack.isInitialized ||
+        if (!isAdded || !isResumed || !isCurrentPage() || !::sunTrack.isInitialized ||
             !::aqiBar.isInitialized || !::uvBar.isInitialized
         ) return
         // 之前可见但尚无数据的卡片保留其 generation；数据到达后会在这里真正开播。
@@ -507,6 +522,9 @@ class WeatherFragment : Fragment() {
         locationBar = view.findViewById(R.id.locationBar)
         topMask = view.findViewById(R.id.topMask)
         topOverlayContent = view.findViewById(R.id.topOverlayContent)
+        locationBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) updateTopMaskSize()
+        }
         hourlyChart = view.findViewById(R.id.hourlyChart)
         dailyListContainer = view.findViewById(R.id.dailyListContainer)
         dailyChartScroll = view.findViewById(R.id.dailyChartScroll)
@@ -615,10 +633,7 @@ class WeatherFragment : Fragment() {
 
         // 当前定位页：直接显示详细地址；其他城市名统一补全“市”字
         tvCity.text = cityDisplayName()
-        if (page.isCurrentLocation && page.locationDetail.isNotEmpty()) {
-            tvLocationDetail.text = page.locationDetail
-            tvLocationDetail.visibility = View.GONE
-        }
+        updateLocationNotice()
 
         // 预览模式：不显示地址指示条和右上角设置入口
         if (args?.getBoolean("preview") == true) {
@@ -784,60 +799,64 @@ class WeatherFragment : Fragment() {
         }
         refreshing = true
         refreshOk = true
-        refreshTasks = 0
         refreshFinishedCallback = onFinished
         refreshLayout.isRefreshing = true
-        // 刷新中提示：云朵线条缺口滚动 + "页面刷新中"
         showRefreshStatus("页面刷新中", autoHide = false, refreshingState = true)
 
-        startRefreshTask { fetchWeather(page.lng, page.lat, fromRefresh = true) }
+        val generation = ++refreshGeneration
+        val host = activity as? MainActivity
+        var locationPending = page.isCurrentLocation && host != null &&
+            WeatherPermissionCoordinator.hasForegroundLocation(requireContext())
+        var weatherAttempt = 0
+        var weatherSucceeded: Boolean? = null
+        updateLocationNotice()
 
-        // 当前定位页：同时请求最新定位，拿到后原地更新地址并用新坐标再刷一次天气
-        if (page.isCurrentLocation) {
-            startRefreshTask {
-                (activity as? MainActivity)?.requestLocationRefresh { updated ->
-                    if (isAdded && updated != null) {
-                        val moved = updated.lng != page.lng || updated.lat != page.lat
-                        page = updated
-                        tvCity.text = cityDisplayName()
-                        updateTopMaskSize()
-                        if (moved) startRefreshTask { fetchWeather(page.lng, page.lat, fromRefresh = true) }
-                    }
-                    finishRefreshTask(updated != null)
-                }
-            }
+        fun active() = refreshing && generation == refreshGeneration && view != null
+        fun finishWhenReady() {
+            if (!active() || locationPending) return
+            refreshOk = weatherSucceeded ?: return
+            completeRefreshCycle()
         }
 
-        // 安全兜底：个别请求异常挂起时最多等 15 秒强制结束刷新
+        fun requestWeather() {
+            weatherSucceeded = null
+            val attempt = ++weatherAttempt
+            fetchWeather(page.lng, page.lat, onComplete = { ok ->
+                if (active() && attempt == weatherAttempt) {
+                    weatherSucceeded = ok
+                    finishWhenReady()
+                }
+            })
+        }
+
         refreshLayout.postDelayed({
-            if (refreshing) {
+            if (active()) {
+                if (locationPending) locationUnavailable = true
+                refreshOk = weatherSucceeded == true
                 completeRefreshCycle()
             }
         }, WeatherRefreshPolicy.SILENT_CITY_TIMEOUT_MS)
-    }
 
-    private fun startRefreshTask(task: () -> Unit) {
-        refreshTasks++
-        task()
-    }
-
-    private fun finishRefreshTask(ok: Boolean) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { finishRefreshTask(ok) }
-            return
-        }
-        if (!refreshing) return
-        if (!ok) refreshOk = false
-        refreshTasks--
-        if (refreshTasks <= 0) {
-            completeRefreshCycle()
+        requestWeather()
+        if (locationPending) host?.requestLocationRefresh { updated ->
+            if (!active()) return@requestLocationRefresh
+            locationPending = false
+            locationUnavailable = updated == null
+            if (updated != null) {
+                val moved = updated.lng != page.lng || updated.lat != page.lat
+                page = updated
+                tvCity.text = cityDisplayName()
+                updateTopMaskSize()
+                if (moved) requestWeather()
+            }
+            finishWhenReady()
         }
     }
 
     private fun completeRefreshCycle() {
         if (!refreshing) return
         refreshing = false
-        refreshTasks = 0
+        updateLocationNotice()
         refreshLayout.isRefreshing = false
         (refreshLayout as? CloudSwipeRefreshLayout)?.finishRefreshMotion()
         showRefreshStatus(refreshDoneText())
@@ -871,7 +890,14 @@ class WeatherFragment : Fragment() {
     }
 
     private fun refreshSilently(onFinished: (() -> Unit)?) {
-        var remaining = if (page.isCurrentLocation && activity is MainActivity) 2 else 1
+        if (refreshing) {
+            onFinished?.invoke()
+            return
+        }
+        val host = (activity as? MainActivity)?.takeIf {
+            page.isCurrentLocation && WeatherPermissionCoordinator.hasForegroundLocation(it)
+        }
+        var remaining = if (host != null) 2 else 1
         var completed = false
         var timeout: Runnable? = null
         fun finish() {
@@ -888,22 +914,21 @@ class WeatherFragment : Fragment() {
         timeout = timeoutRunnable
         mainHandler.postDelayed(timeoutRunnable, WeatherRefreshPolicy.SILENT_CITY_TIMEOUT_MS)
         fetchWeather(page.lng, page.lat, onComplete = taskFinished)
-        if (page.isCurrentLocation) {
-            (activity as? MainActivity)?.requestLocationRefresh { updated ->
-                if (!isAdded || updated == null) {
-                    taskFinished(false)
-                    return@requestLocationRefresh
-                }
+        host?.requestLocationRefresh { updated ->
+            if (!isAdded || view == null || completed) return@requestLocationRefresh
+            if (!refreshing && updated != null) {
                 val moved = updated.lng != page.lng || updated.lat != page.lat
                 page = updated
+                locationUnavailable = false
                 tvCity.text = cityDisplayName()
+                updateLocationNotice()
                 updateTopMaskSize()
                 if (moved) {
                     fetchWeather(updated.lng, updated.lat, onComplete = taskFinished)
-                } else {
-                    taskFinished(true)
+                    return@requestLocationRefresh
                 }
             }
+            taskFinished(true)
         }
     }
 
@@ -957,10 +982,17 @@ class WeatherFragment : Fragment() {
         refreshCloud.setPullProgress(0f)
     }
 
-    // 刷新完成文案：成功显示数据发布时间，失败显示网络提示
+    private fun locationPermissionMissing(): Boolean {
+        val host = activity as? MainActivity ?: return false
+        return !previewMode && (page.isCurrentLocation || host.isDefaultLocationPage(page)) &&
+            !WeatherPermissionCoordinator.hasForegroundLocation(host)
+    }
+
     private fun refreshDoneText(): String {
-        // A late network completion may arrive after this city's Fragment is detached.
-        return WeatherAccessFeedback.refreshResult(context?.let(WeatherAccessFeedback::needsApi) == true, refreshOk)
+        val missingApi = context?.let(WeatherAccessFeedback::needsApi) == true
+        return WeatherAccessFeedback.refreshResult(
+            missingApi, refreshOk, locationPermissionMissing(), page.isCurrentLocation
+        )
     }
 
     private fun hideRefreshStatusLater() {
@@ -1028,12 +1060,12 @@ class WeatherFragment : Fragment() {
             } else {
                 val cityPosition = IntArray(2)
                 val maskPosition = IntArray(2)
-                tvCity.getLocationOnScreen(cityPosition)
+                locationBar.getLocationOnScreen(cityPosition)
                 topMask.getLocationOnScreen(maskPosition)
                 if (isCurrentPage()) (activity as? WeatherUiHost)?.hostBackgroundCloudSafeTop(
-                    cityPosition[1] + tvCity.height + dp(12f)
+                    cityPosition[1] + locationBar.height + dp(12f)
                 )
-                (cityPosition[1] - maskPosition[1] + tvCity.height).coerceAtLeast(statusBarHeight + dp(32f))
+                (cityPosition[1] - maskPosition[1] + locationBar.height).coerceAtLeast(statusBarHeight + dp(32f))
             }
             val maskHeight = maxOf(titleBottom, topOverlayContent.height) + dp(70f)
             val params = topMask.layoutParams
@@ -1085,6 +1117,7 @@ class WeatherFragment : Fragment() {
     // 重新回到前台时（比如搜索页切回、页切换、系统深浅色切换后）重新刷背景和指示器
     override fun onResume() {
         super.onResume()
+        updateLocationNotice()
         if (lastSkycon != null) applyBackground()
         refreshIndicator()
         if (!::weatherLoadingOverlay.isInitialized || !weatherLoadingOverlay.isLoading()) {
@@ -1133,6 +1166,9 @@ class WeatherFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        refreshGeneration++
+        refreshing = false
+        refreshFinishedCallback = null
         startupFrame?.cancel()
         startupFrame = null
         pendingHomeAlignment?.let { listener ->
@@ -1597,14 +1633,12 @@ class WeatherFragment : Fragment() {
 
     // ===== 请求天气 =====
     private fun completeDataLoad(
-        fromRefresh: Boolean,
         onComplete: ((Boolean) -> Unit)?,
         ok: Boolean
     ) {
         if (isCurrentPage()) context?.let {
             WeatherDiagnostics.record(it, if (ok) WeatherDiagnostics.Event.WEATHER_OK else WeatherDiagnostics.Event.WEATHER_FAILED)
         }
-        if (fromRefresh) finishRefreshTask(ok)
         if (onComplete != null) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 onComplete(ok)
@@ -1798,15 +1832,14 @@ class WeatherFragment : Fragment() {
     private fun fetchWeather(
         lng: Double,
         lat: Double,
-        fromRefresh: Boolean = false,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
         val frame = startupFrame
         if (frame != null && !frame.isCompleted) {
             viewLifecycleOwner.lifecycleScope.launch {
                 frame.await()
-                if (matchesRequestedCoordinates(lng, lat)) fetchWeather(lng, lat, fromRefresh, onComplete)
-                else completeDataLoad(fromRefresh, onComplete, false)
+                if (matchesRequestedCoordinates(lng, lat)) fetchWeather(lng, lat, onComplete)
+                else completeDataLoad(onComplete, false)
             }
             return
         }
@@ -1818,7 +1851,7 @@ class WeatherFragment : Fragment() {
             val config = UserApiConfiguration.read(requireContext())
             updateApiSetupNotice(false)
             if (config.effectiveSource() == WeatherSettings.SOURCE_QWEATHER) {
-                fetchQWeather(lng, lat, fromRefresh, onComplete)
+                fetchQWeather(lng, lat, onComplete)
                 return
             }
         }
@@ -1837,12 +1870,12 @@ class WeatherFragment : Fragment() {
             }
         }) { response ->
                     if (!isAdded || view == null) {
-                        completeDataLoad(fromRefresh, onComplete, false)
+                        completeDataLoad(onComplete, false)
                         return@enqueueCaiyunWeather
                     }
                     // 定位刷新后会用新坐标再请求一次，旧响应直接作废，不算失败
                     if (seq != fetchSeq || sourceKey != WeatherSettings.sourceKey(requireContext())) {
-                        completeDataLoad(fromRefresh, onComplete, true)
+                        completeDataLoad(onComplete, true)
                         return@enqueueCaiyunWeather
                     }
                     val body = response.body
@@ -1858,7 +1891,7 @@ class WeatherFragment : Fragment() {
                             // 只在彩云已有数据成功后启动和风字段补齐，避免补充源抢先渲染主页面。
                             if (WeatherSettings.useQWeatherSupplement(requireContext()) ||
                                 !WeatherSettings.useOpenMeteo(requireContext())) fetchQWeatherSupplement(lng, lat, seq)
-                            completeDataLoad(fromRefresh, onComplete, true)
+                            completeDataLoad(onComplete, true)
                         }
                         if (WeatherSettings.useOpenMeteo(requireContext())) {
                             persistFreeWeather(body)
@@ -1867,12 +1900,12 @@ class WeatherFragment : Fragment() {
                             val cacheOnHome = !previewMode
                             persistWeatherBeforeDisplay(seq, { context, city ->
                                 WeatherCache.saveCaiyun(context, city, body, fromHome = cacheOnHome)
-                            }, onDiscard = { completeDataLoad(fromRefresh, onComplete, false) }, display = render)
+                            }, onDiscard = { completeDataLoad(onComplete, false) }, display = render)
                         }
                     } else {
                         setStatusError(if(WeatherSettings.useOpenMeteo(requireContext())) "Open-Meteo 暂不可用，请稍后重试" else "彩云请求失败，请检查接口配置与网络")
                         finishInitialLoading()
-                        completeDataLoad(fromRefresh, onComplete, false)
+                        completeDataLoad(onComplete, false)
                     }
                 }
     }
@@ -1943,7 +1976,6 @@ class WeatherFragment : Fragment() {
     private fun fetchQWeather(
         lng: Double,
         lat: Double,
-        fromRefresh: Boolean,
         onComplete: ((Boolean) -> Unit)?
     ) {
         val seq = ++fetchSeq
@@ -1956,16 +1988,16 @@ class WeatherFragment : Fragment() {
             }
             val act = activity
             if (act == null) {
-                completeDataLoad(fromRefresh, onComplete, false)
+                completeDataLoad(onComplete, false)
                 return@Thread
             }
             act.runOnUiThread {
                 if (!isAdded) {
-                    completeDataLoad(fromRefresh, onComplete, false)
+                    completeDataLoad(onComplete, false)
                     return@runOnUiThread
                 }
                 if (seq != fetchSeq || sourceKey!=WeatherSettings.sourceKey(requireContext())) {
-                    completeDataLoad(fromRefresh, onComplete, true)
+                    completeDataLoad(onComplete, true)
                     return@runOnUiThread
                 }
                 if (bundle == null || bundle.now == null || !bundle.now.temp.isFinite() ||
@@ -1977,20 +2009,20 @@ class WeatherFragment : Fragment() {
                             ?.let { "和风天气请求失败：$it" }
                             ?: "和风天气请求失败：请检查共享天气服务与网络"
                     )
-                    completeDataLoad(fromRefresh, onComplete, false)
+                    completeDataLoad(onComplete, false)
                     return@runOnUiThread
                 }
                 val cacheOnHome = !previewMode
                 persistWeatherBeforeDisplay(seq, { context, city ->
                     WeatherCache.saveQWeather(context, city, bundle, fromHome = cacheOnHome)
-                }, onDiscard = { completeDataLoad(fromRefresh, onComplete, false) }) {
+                }, onDiscard = { completeDataLoad(onComplete, false) }) {
                     Log.i("WeatherApp", "QWeather observation committed")
                     appliedSource = WeatherSettings.SOURCE_QWEATHER
                     displayingOldSnapshot = false
                     lastPageRefreshAt = System.currentTimeMillis()
                     lastServerTimeMillis = bundle.updateTimeMillis
                     renderRefreshedWeather { showQWeather(bundle) }
-                    completeDataLoad(fromRefresh, onComplete, true)
+                    completeDataLoad(onComplete, true)
                 }
             }
         }.start()
@@ -2291,7 +2323,10 @@ class WeatherFragment : Fragment() {
         if (::ivSourceLogo.isInitialized) ivSourceLogo.visibility = View.GONE
         if (::ivSourceSupplementLogo.isInitialized) ivSourceSupplementLogo.visibility = View.GONE
         if (::tvStatusTime.isInitialized) tvStatusTime.visibility = View.GONE
-        tvStatus.text = if (displayingOldSnapshot) "上次天气 · $msg" else msg
+        val status = if (locationPermissionMissing() && msg != WeatherAccessFeedback.MISSING_API && msg != "正在更新") {
+            WeatherAccessFeedback.refreshResult(false, false, true, page.isCurrentLocation)
+        } else msg
+        tvStatus.text = if (displayingOldSnapshot) "上次天气 · $status" else status
         tvStatus.visibility = View.VISIBLE
         // 无快照且请求失败时仅显示状态文字；透明骨架已移除，用户仍可直接下拉刷新。
         if (hasRenderableWeatherData()) finishInitialLoading()
@@ -2349,7 +2384,6 @@ class WeatherFragment : Fragment() {
         windLevelCard.setTintWithWhiteBase(
             WeatherCardStyle.FROST_WHITE_BASE, windTint, windTint, WeatherCardStyle.needsIndependentTint(lastSkycon)
         )
-        windLevelCard.setCornerRadius(dp(17f).toFloat())
         windLevelCard.setStrokeVisible(false)
         // 中央风级蒙版与父卡使用同一层级的实时背景模糊；不再出现更浅、更硬的圆形底。
         windLevelCard.setBlurRadius(dp(WeatherCardStyle.FROST_BLUR_DP).toFloat())
@@ -2484,8 +2518,25 @@ class WeatherFragment : Fragment() {
     }
 
     // 地址栏显示文本：当前定位显示详细地址；其他城市名补全“市”字
-    private fun cityDisplayName(): String {
-        return WeatherAddressFormatter.label(page)
+    private fun cityDisplayName(): String =
+        if ((activity as? MainActivity)?.isDefaultLocationPage(page) == true) page.name
+        else WeatherAddressFormatter.label(page)
+
+    private fun updateLocationNotice() {
+        if (!::tvLocationDetail.isInitialized) return
+        val host = activity as? MainActivity
+        val label = if (host != null && !previewMode) HomeLocationFallback.addressNotice(
+            page, host.isDefaultLocationPage(page), WeatherPermissionCoordinator.hasForegroundLocation(host),
+            locationUnavailable
+        ) else null
+        tvLocationDetail.text = label.orEmpty()
+        tvLocationDetail.visibility = if (label == null) View.GONE else View.VISIBLE
+        val canRequestPermission = host != null && locationPermissionMissing()
+        tvLocationDetail.setOnClickListener(if (canRequestPermission) View.OnClickListener {
+            host?.requestLocationPermissionFromHome()
+        } else null)
+        tvLocationDetail.isClickable = canRequestPermission
+        tvLocationDetail.isFocusable = canRequestPermission
     }
 
     // 彩云风速方向是 0~360 度，转成中文风向
@@ -3721,7 +3772,6 @@ class WeatherFragment : Fragment() {
     private fun fetchOpenMeteoDaily(
         lng: Double,
         lat: Double,
-        fromRefresh: Boolean = false,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
         onComplete?.invoke(false)
@@ -3745,7 +3795,7 @@ class WeatherFragment : Fragment() {
             } catch (e: Exception) {
                 ok = false
             }
-            completeDataLoad(fromRefresh, onComplete, ok)
+            completeDataLoad(onComplete, ok)
         }.start()
     }
 

@@ -49,7 +49,9 @@ class ForecastDetailDataTest {
             )
         }
         val window = HourlyForecastDetailPolicy.window(rows)
-        assertEquals(48, window.size)
+        assertEquals(49, window.size)
+        assertEquals(48, window.count { !it.isHistorical })
+        assertEquals(48 * ForecastDetailData.HOUR, window.last().time)
         assertEquals(1, HourlyForecastDetailPolicy.initialIndex(window))
         assertEquals(35, HourlyForecastDetailPolicy.percent(window[0].precipitationProbability))
         assertEquals(35, HourlyForecastDetailPolicy.percent(window[1].precipitationProbability))

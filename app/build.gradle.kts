@@ -4,6 +4,10 @@ plugins {
 
 // Optional local-only artwork. Original third-party SVGs are not part of this repository.
 val privateIconAssetsDir = providers.gradleProperty("privateIconAssetsDir").orNull
+require(providers.gradleProperty("localOriginalWeatherBuild").orNull != "true" || privateIconAssetsDir != null) {
+    "The original-artwork device build requires privateIconAssetsDir"
+}
+
 
 // Public repository: only the user-configured edition; never read personal credentials.
 android {
@@ -13,8 +17,8 @@ android {
         applicationId = "com.example.weatherapp"
         minSdk = 24
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.6"
+        versionCode = 15
+        versionName = "1.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "USER_CONFIGURABLE", "true")
         buildConfigField("boolean", "HAS_PRIVATE_ICON_ASSETS", (privateIconAssetsDir != null).toString())
@@ -35,6 +39,12 @@ android {
     if (privateIconAssetsDir != null) {
         val privateAssets = rootProject.file(privateIconAssetsDir)
         require(privateAssets.isDirectory) { "privateIconAssetsDir must point to an existing assets directory" }
+        val requiredWeatherIcons = """
+            tq-1 yewan duoyun yejianduoyun yin mai xiaoyu zhongyu dayu baoyu leizhenyu wu
+            xiaoxue zhongxue daxue baoxue yujiaxue fuchen yangsha dafeng richu riluo
+        """.trimIndent().split(Regex("\\s+"))
+        val missingIcons = requiredWeatherIcons.filterNot { privateAssets.resolve("weather/$it.svg").isFile }
+        require(missingIcons.isEmpty()) { "The original weather artwork is incomplete: $missingIcons" }
         sourceSets.getByName("main").assets.srcDir(privateAssets)
     }
     buildTypes {

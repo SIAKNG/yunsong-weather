@@ -252,6 +252,7 @@ class DailyTrendView @JvmOverloads constructor(
         val lMax = lowValues.max()
         val hRange = if (hMax - hMin < 1) 1 else hMax - hMin
         val lRange = if (lMax - lMin < 1) 1 else lMax - lMin
+        fun color(value: Int) = ForecastTemperatureColors.color(ForecastTemperatureColors.fromDisplay(context, value.toDouble()))
 
         fun highY(v: Int): Float =
             chartTop + dp(8f) + (hMax - v).toFloat() / hRange * (chartMid - chartTop - dp(16f))
@@ -268,6 +269,11 @@ class DailyTrendView @JvmOverloads constructor(
         val highM = computeTangents(highPy, step)
         val pastHighPath = Path()
         val highPath = Path()
+        val highShader = ForecastTemperatureColors.gradient(0f, highY(hMax - hRange), 0f, highY(hMax),
+            ForecastTemperatureColors.fromDisplay(context, (hMax - hRange).toDouble()),
+            ForecastTemperatureColors.fromDisplay(context, hMax.toDouble()))
+        linePaint.shader = highShader
+        pastLinePaint.shader = highShader
         appendBezierSegments(pastHighPath, px, highPy, highM, 0, pastCount)
         appendBezierSegments(highPath, px, highPy, highM, pastCount, n - 1)
         // —— 历史段：折线、圆点、温度数字在同一图层统一淡化，重叠处不再加深 ——
@@ -285,6 +291,7 @@ class DailyTrendView @JvmOverloads constructor(
             val v = highs.getOrNull(i) ?: continue
             val x = xAt(i)
             val y = highY(v)
+            dotPaint.color = color(v)
             canvas.drawCircle(x, y, dp(3f), dotPaint)
             canvas.drawText("$v°", x, y - dp(7f), highLabelPaint)
         }
@@ -294,6 +301,7 @@ class DailyTrendView @JvmOverloads constructor(
             val v = highs.getOrNull(i) ?: continue
             val x = xAt(i)
             val y = highY(v)
+            dotPaint.color = color(v)
             canvas.drawCircle(x, y, dp(3f), dotPaint)
             canvas.drawText("$v°", x, y - dp(7f), highLabelPaint)
         }
@@ -306,6 +314,11 @@ class DailyTrendView @JvmOverloads constructor(
         val lowM = computeTangents(lowPy, step)
         val pastLowPath = Path()
         val lowPath = Path()
+        val lowShader = ForecastTemperatureColors.gradient(0f, lowY(lMax - lRange), 0f, lowY(lMax),
+            ForecastTemperatureColors.fromDisplay(context, (lMax - lRange).toDouble()),
+            ForecastTemperatureColors.fromDisplay(context, lMax.toDouble()))
+        linePaint.shader = lowShader
+        pastLinePaint.shader = lowShader
         appendBezierSegments(pastLowPath, px, lowPy, lowM, 0, pastCount)
         appendBezierSegments(lowPath, px, lowPy, lowM, pastCount, n - 1)
         if (pastCount > 0) {
@@ -316,6 +329,7 @@ class DailyTrendView @JvmOverloads constructor(
             val v = lows.getOrNull(i) ?: continue
             val x = xAt(i)
             val y = lowY(v)
+            dotPaint.color = color(v)
             canvas.drawCircle(x, y, dp(3f), dotPaint)
             canvas.drawText("$v°", x, y + dp(14f), lowLabelPaint)
         }
@@ -325,9 +339,12 @@ class DailyTrendView @JvmOverloads constructor(
             val v = lows.getOrNull(i) ?: continue
             val x = xAt(i)
             val y = lowY(v)
+            dotPaint.color = color(v)
             canvas.drawCircle(x, y, dp(3f), dotPaint)
             canvas.drawText("$v°", x, y + dp(14f), lowLabelPaint)
         }
+        linePaint.shader = null
+        pastLinePaint.shader = null
     }
 
     // 与 24 小时图表相同的单调保形贝塞尔切线：切线由左右相邻点调和平均决定，曲线不过冲

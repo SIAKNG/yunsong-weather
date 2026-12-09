@@ -223,6 +223,10 @@ class HourlyMetricChartView @JvmOverloads constructor(
     }
 
     private fun seriesShader(top: Float, bottom: Float, alpha: Int): Shader {
+        if (forecastMetric == DailyForecastMetric.TEMPERATURE) {
+            val axis = axisRange()
+            return ForecastTemperatureColors.gradient(0f, bottom, 0f, top, axis.minimum, axis.maximum, alpha)
+        }
         if (forecastMetric == DailyForecastMetric.AQI) {
             val axis=axisRange()
             val stops=(listOf(axis.minimum,axis.maximum)+listOf(50.0,100.0,150.0,200.0,300.0,500.0)
@@ -375,6 +379,7 @@ class HourlyMetricChartView @JvmOverloads constructor(
     }
 
     private fun colorAt(value: Double, axis: AxisRange): Int {
+        if (forecastMetric == DailyForecastMetric.TEMPERATURE) return ForecastTemperatureColors.color(value)
         if(forecastMetric == DailyForecastMetric.AQI) return AirQualityScale.color(value)
         val fraction = ((value - axis.minimum) / axis.span).toFloat().coerceIn(0f, 1f)
         val scaled = fraction * (seriesColors.size - 1)

@@ -69,7 +69,7 @@ class PressureGaugeView @JvmOverloads constructor(
     private val trendStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = dp(3f)
+        strokeWidth = 3f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -89,30 +89,25 @@ class PressureGaugeView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        // 几何尺寸完全收在视图内：弧顶不超出上边界，低/高标尺不超出下边界
-        val cx = w / 2f
-        // 图表整体上移：圆心贴近顶部标题所在横行，弧顶紧贴视图上边界
-        val cy = h * 0.44f
-        val radius = minOf(
-            w / 2f - dp(12f),
-            cy - dp(2f),
-            (h - cy - dp(10f)) / 0.60f
-        ).coerceAtLeast(dp(6f))
+        val scale = minOf(width / 120f, height / 110f)
+        if (scale <= 0f) return
+        val saved = canvas.save()
+        canvas.translate((width - 120f * scale) / 2f, (height - 110f * scale) / 2f)
+        canvas.scale(scale, scale)
+        val cx = 60f
+        val cy = 58f
+        val radius = 56f
 
         // 1) 细刻度线：整段 240° 均匀分布
-        tickPaint.strokeWidth = dp(1.5f)
+        tickPaint.strokeWidth = 1.5f
         val tickCount = 37
         for (i in 0 until tickCount) {
             val deg = startAngle + sweepAngle * i / (tickCount - 1)
             val rad = Math.toRadians(deg.toDouble())
-            val x1 = cx + cos(rad).toFloat() * (radius - dp(1f))
-            val y1 = cy + sin(rad).toFloat() * (radius - dp(1f))
-            val x2 = cx + cos(rad).toFloat() * (radius - dp(8f))
-            val y2 = cy + sin(rad).toFloat() * (radius - dp(8f))
+            val x1 = cx + cos(rad).toFloat() * (radius - 1f)
+            val y1 = cy + sin(rad).toFloat() * (radius - 1f)
+            val x2 = cx + cos(rad).toFloat() * (radius - 8f)
+            val y2 = cy + sin(rad).toFloat() * (radius - 8f)
             canvas.drawLine(x1, y1, x2, y2, tickPaint)
         }
 
@@ -124,8 +119,8 @@ class PressureGaugeView @JvmOverloads constructor(
 
         // 3) 半透明色带：径向范围与刻度带完全一致（r-8 ~ r-1，中心在 r-4.5），
         //    从“低”端到指示条逐段渐变：指示条处白色，向“低”端渐变为透明
-        bandPaint.strokeWidth = dp(7f)
-        val bandRadius = radius - dp(4.5f)
+        bandPaint.strokeWidth = 7f
+        val bandRadius = radius - 4.5f
         val bandRect = RectF(
             cx - bandRadius, cy - bandRadius,
             cx + bandRadius, cy + bandRadius
@@ -145,17 +140,17 @@ class PressureGaugeView @JvmOverloads constructor(
         }
 
         // 4) 白色指示条：径向短条，完全居中在刻度带内（r-8 ~ r-1），缩短外侧延伸
-        headPaint.strokeWidth = dp(4f)
-        val hx1 = cx + cos(curRad).toFloat() * (radius - dp(8f))
-        val hy1 = cy + sin(curRad).toFloat() * (radius - dp(8f))
-        val hx2 = cx + cos(curRad).toFloat() * (radius - dp(1f))
-        val hy2 = cy + sin(curRad).toFloat() * (radius - dp(1f))
+        headPaint.strokeWidth = 4f
+        val hx1 = cx + cos(curRad).toFloat() * (radius - 8f)
+        val hy1 = cy + sin(curRad).toFloat() * (radius - 8f)
+        val hx2 = cx + cos(curRad).toFloat() * (radius - 1f)
+        val hy2 = cy + sin(curRad).toFloat() * (radius - 1f)
         canvas.drawLine(hx1, hy1, hx2, hy2, headPaint)
 
         // 4) 底部“低 / 高”标尺
         // 低/高：向下移动到图表底部，与卡片下边距的预留距离一致，不贴刻度线
         // 低/高文字底端贴近卡片内边距（约16dp），与其他卡片说明文字下边距一致
-        val labelY = h - dp(8f)
+        val labelY = 106f
         // 两端文字沿纵轴中心线向中间收敛一点
         canvas.drawText("低", cx - radius * 0.68f, labelY, sidePaint)
         canvas.drawText("高", cx + radius * 0.68f, labelY, sidePaint)
@@ -170,24 +165,25 @@ class PressureGaugeView @JvmOverloads constructor(
         } ?: "--"
         // 趋势图标：上箭头 = 正在上升，下箭头 = 正在下降，等于号 = 平稳/未知
         // 趋势图标整体上移，避免贴近下方数值
-        drawTrendIcon(canvas, cx, cy - dp(24f))
-        canvas.drawText(value, cx, cy + dp(8f), valuePaint)
-        canvas.drawText(unitText, cx, cy + dp(28f), unitPaint)
+        drawTrendIcon(canvas, cx, cy - 26f)
+        canvas.drawText(value, cx, cy + 8f, valuePaint)
+        canvas.drawText(unitText, cx, cy + 27f, unitPaint)
+        canvas.restoreToCount(saved)
     }
 
     private fun drawTrendIcon(canvas: Canvas, cx: Float, centerY: Float) {
         val trend = trendPerHour
         if (trend == null || abs(trend) <= 0.1) {
             // 平稳（或未知）：等于号
-            val half = dp(6f)
+            val half = 6f
             for (dy in intArrayOf(-1, 1)) {
-                val y = centerY + dy * dp(2.2f)
+                val y = centerY + dy * 2.2f
                 canvas.drawLine(cx - half, y, cx + half, y, trendStrokePaint)
             }
             return
         }
-        val shaft = dp(11f)
-        val head = dp(4.5f)
+        val shaft = 11f
+        val head = 4.5f
         if (trend > 0.1) {
             // 上升：箭头朝上
             val top = centerY - shaft / 2f
@@ -210,6 +206,6 @@ class PressureGaugeView @JvmOverloads constructor(
         return if (s.endsWith(".0")) s.dropLast(2) else s
     }
 
-    private fun dp(v: Float): Float = v * resources.displayMetrics.density
-    private fun sp(v: Float): Float = resources.homeWeatherSp(v)
+    private fun sp(v: Float): Float =
+        resources.homeWeatherSp(v) / resources.displayMetrics.density
 }

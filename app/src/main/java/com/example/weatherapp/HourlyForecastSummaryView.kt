@@ -4,11 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.View
@@ -277,28 +275,21 @@ internal class HourlyForecastSummaryView(
 
     private fun drawTemperatureTrack(canvas: Canvas, metric: HourlyForecastSummaryMetric) {
         if (track.right <= track.left) return
-        val hasRange = metric.minimumTemperatureCelsius != null && metric.maximumTemperatureCelsius != null
+        val low = metric.minimumTemperatureCelsius
+        val high = metric.maximumTemperatureCelsius
         strokePaint.strokeWidth = dp(4f)
         strokePaint.color = ColorUtils.setAlphaComponent(metric.color, 100)
-        if (hasRange) {
+        if (low != null && high != null) {
             strokePaint.color = Color.WHITE
-            strokePaint.shader = LinearGradient(track.left, track.top, track.right, track.top,
-                TEMPERATURE_RANGE_COLORS, null, Shader.TileMode.CLAMP)
+            strokePaint.shader = ForecastTemperatureColors.gradient(track.left, track.top, track.right, track.top, low, high)
         }
         canvas.drawLine(track.left, track.top, track.right, track.top, strokePaint)
         strokePaint.shader = null
         metric.currentProgress?.let { progress ->
             ChartSelectionMarker.draw(canvas, track.left + track.width() * progress.coerceIn(0f, 1f), track.top,
-                selectedDataColor(if (hasRange) temperatureRangeColor(progress) else metric.color),
+                if (low != null && high != null) ForecastTemperatureColors.color(low + (high - low) * progress.coerceIn(0f, 1f)) else metric.color,
                 WeatherSettings.isDarkTheme(context), resources.displayMetrics.density)
         }
-    }
-
-    private fun temperatureRangeColor(progress: Float): Int {
-        val position = progress.coerceIn(0f, 1f) * (TEMPERATURE_RANGE_COLORS.size - 1)
-        val lower = position.toInt().coerceIn(0, TEMPERATURE_RANGE_COLORS.lastIndex)
-        val upper = (lower + 1).coerceAtMost(TEMPERATURE_RANGE_COLORS.lastIndex)
-        return ColorUtils.blendARGB(TEMPERATURE_RANGE_COLORS[lower], TEMPERATURE_RANGE_COLORS[upper], position - lower)
     }
 
     private fun selectedDataColor(@ColorInt color: Int): Int {
@@ -382,13 +373,4 @@ internal class HourlyForecastSummaryView(
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
-    private companion object {
-        val TEMPERATURE_RANGE_COLORS = intArrayOf(
-            Color.rgb(133, 207, 239), // 浅蓝
-            Color.rgb(102, 207, 177), // 蓝绿
-            Color.rgb(225, 211, 91),  // 黄
-            Color.rgb(242, 157, 70),  // 橙
-            Color.rgb(226, 79, 76)    // 红
-        )
-    }
 }
