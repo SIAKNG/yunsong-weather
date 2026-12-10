@@ -10,15 +10,11 @@ import kotlin.math.roundToInt
 internal object HourlyForecastDetailPolicy {
     const val POINT_COUNT = 48
     const val VISIBLE_HOUR_COUNT = 12
-    /** 12 个小时列在 320dp 常见视口完整显示；两端恰好容纳选中态 24dp 条形。 */
+    /** 两端的内边距预留给高亮标记。 */
     const val HOUR_STEP_DP = 26f
     const val EDGE_INSET_DP = 12f
-    const val BAR_WIDTH_DP = 11f
-    const val BAR_SELECTED_WIDTH_DP = 24f
-    /** 顶部时间轴只在每六小时的整列上落字，避免在 12 列紧凑视口重复干扰读数。 */
+    /** 底部时间轴每六小时显示一项。 */
     const val TIME_AXIS_INTERVAL_HOURS = 6
-    /** 焦点列的数值需要显著大于普通列，但仍不挤占相邻 26dp 小时列。 */
-    const val HIGHLIGHTED_METRIC_SCALE = 1.72f
 
     fun window(rows: List<ForecastHour>): List<ForecastHour> {
         val start = rows.firstOrNull { !it.isHistorical }?.time ?: return rows.takeLast(1)
@@ -45,32 +41,48 @@ internal object HourlyForecastDetailPolicy {
         maxScroll: Int,
         initialX: Float,
         viewportWidth: Int,
-        edgeInset: Float
+        edgeInset: Float,
+        rightInset: Float = edgeInset
     ): Float {
-        val right = (viewportWidth - edgeInset).coerceAtLeast(edgeInset)
+        val right = (viewportWidth - rightInset).coerceAtLeast(edgeInset)
         if (maxScroll <= 0) return initialX.coerceIn(edgeInset, right)
         val progress = (scrollX.toFloat() / maxScroll).coerceIn(0f, 1f)
         return initialX + (right - initialX) * progress
     }
 
-    /** 与多日详情相同的 smoothstep 焦点权重，用于文字、图标和条形宽度连续过渡。 */
+    /** 与多日详情相同的 smoothstep 焦点权重，用于多日日期选择的连续过渡。 */
     fun selectionEmphasis(distanceColumns: Float): Float {
         val raw = (1f - kotlin.math.abs(distanceColumns)).coerceIn(0f, 1f)
         return raw * raw * (3f - 2f * raw)
     }
 
-    fun barWidthDp(emphasis: Float): Float =
-        BAR_WIDTH_DP + (BAR_SELECTED_WIDTH_DP - BAR_WIDTH_DP) * emphasis.coerceIn(0f, 1f)
-
-    fun metricLabelScale(emphasis: Float): Float =
-        1f + (HIGHLIGHTED_METRIC_SCALE - 1f) * emphasis.coerceIn(0f, 1f)
-
     fun shouldShowTimeLabel(index: Int): Boolean =
         index >= 0 && index % TIME_AXIS_INTERVAL_HOURS == 0
 
-    /** 常规刻度保持每六小时；手势当前高亮列则始终露出具体时刻。 */
-    fun shouldRenderTimeLabel(index: Int, emphasis: Float): Boolean =
-        shouldShowTimeLabel(index) || (index >= 0 && emphasis > .02f)
+    /** 四到六条等距刻度覆盖全窗口，滚动或切换位置时保持同一纵轴。 */
+    fun axisScale(
+        values: List<Double?>,
+        zeroBased: Boolean = true,
+        percent: Boolean = false,
+        humidity: Boolean = false
+    ): List<Double> {
+        val percentTicks = listOf(0.0, 25.0, 50.0, 75.0, 100.0)
+        if (percent) return percentTicks
+        val finite = values.filterNotNull().filter(Double::isFinite)
+        val low = finite.minOrNull() ?: 0.0
+        val high = finite.maxOrNull() ?: 0.0
+        val spread = high - low
+        val bottom = if (zeroBased) 0.0 else low - maxOf(1.0, spread * .10)
+        val top = high.coerceAtLeast(bottom) + maxOf(1.0, spread * .12)
+        val rawStep = ((top - bottom) / 3.6).coerceAtLeast(1.0)
+        val magnitude = Math.pow(10.0, kotlin.math.floor(kotlin.math.log10(rawStep)))
+        val step = listOf(1.0, 2.0, 2.5, 5.0, 10.0).first { it * magnitude >= rawStep } * magnitude
+        val first = kotlin.math.floor(bottom / step) * step
+        val divisions = kotlin.math.ceil((top - first) / step).toInt().coerceAtLeast(3)
+        val last = first + step * divisions
+        if (humidity && high <= 100.0 && last >= 100.0) return percentTicks
+        return (0..divisions).map { first + it * step }
+    }
 
     /** 将单个指标值限制到它自己的图表轨道内，绝不能按小时列号改变纵向轨道。 */
     fun metricY(value: Double, low: Double, high: Double, graphTop: Float, graphBottom: Float): Float {
@@ -103,7 +115,7 @@ internal object HourlyForecastDetailPolicy {
         return "$day${target.get(Calendar.HOUR_OF_DAY)}点左右"
     }
 
-    /** 图表顶部的紧凑日期时刻：跨日后明确标注明日/后日，避免只看小时产生歧义。 */
+    /** 图表的紧凑日期时刻：跨日后明确标注明日/后日，避免只看小时产生歧义。 */
     fun timeAxisLabel(timeMillis: Long, referenceMillis: Long = System.currentTimeMillis()): String {
         fun dayStart(millis: Long): Long = Calendar.getInstance().run {
             timeInMillis = millis

@@ -59,20 +59,11 @@ class ForecastDetailDataTest {
         assertEquals(1f, HourlyForecastDetailPolicy.selectionEmphasis(0f), 0.001f)
         assertEquals(0.5f, HourlyForecastDetailPolicy.selectionEmphasis(0.5f), 0.001f)
         assertEquals(0f, HourlyForecastDetailPolicy.selectionEmphasis(1f), 0.001f)
-        assertEquals(HourlyForecastDetailPolicy.BAR_WIDTH_DP, HourlyForecastDetailPolicy.barWidthDp(0f), 0.001f)
-        assertEquals(HourlyForecastDetailPolicy.BAR_SELECTED_WIDTH_DP, HourlyForecastDetailPolicy.barWidthDp(1f), 0.001f)
-        assertEquals(1f, HourlyForecastDetailPolicy.metricLabelScale(0f), 0.001f)
-        assertEquals(HourlyForecastDetailPolicy.HIGHLIGHTED_METRIC_SCALE,
-            HourlyForecastDetailPolicy.metricLabelScale(1f), 0.001f)
         assertTrue(HourlyForecastDetailPolicy.shouldShowTimeLabel(0))
         assertTrue(HourlyForecastDetailPolicy.shouldShowTimeLabel(6))
         assertTrue(HourlyForecastDetailPolicy.shouldShowTimeLabel(42))
         assertFalse(HourlyForecastDetailPolicy.shouldShowTimeLabel(5))
         assertFalse(HourlyForecastDetailPolicy.shouldShowTimeLabel(47))
-        assertTrue(HourlyForecastDetailPolicy.shouldRenderTimeLabel(6, 0f))
-        assertTrue(HourlyForecastDetailPolicy.shouldRenderTimeLabel(5, .4f))
-        assertFalse(HourlyForecastDetailPolicy.shouldRenderTimeLabel(5, 0f))
-        assertTrue(HourlyForecastDetailPolicy.EDGE_INSET_DP >= HourlyForecastDetailPolicy.BAR_SELECTED_WIDTH_DP / 2f)
         // 48 小时页不再把高亮点固定在视口中央：当前列从左侧起步，并会随手势平滑移向右端。
         val start = HourlyForecastDetailPolicy.movingSelectionViewportX(
             scrollX = 0, maxScroll = 926, initialX = 38f, viewportWidth = 320, edgeInset = 12f
@@ -86,7 +77,31 @@ class ForecastDetailDataTest {
         assertEquals(38f, start, 0.001f)
         assertEquals(173f, middle, 0.001f)
         assertEquals(308f, end, 0.001f)
+        val endWithAxis = HourlyForecastDetailPolicy.movingSelectionViewportX(
+            scrollX = 926, maxScroll = 926, initialX = 38f, viewportWidth = 320, edgeInset = 12f,
+            rightInset = 52f
+        )
+        assertEquals(268f, endWithAxis, 0.001f)
     }
+    @Test fun hourlyChartScaleAddsHeadroomAndKeepsRainAtOneHundredPercent() {
+        val rain = HourlyForecastDetailPolicy.axisScale(listOf(0.0, 22.0), percent = true)
+        assertEquals(listOf(0.0, 25.0, 50.0, 75.0, 100.0), rain)
+
+        val air = HourlyForecastDetailPolicy.axisScale(listOf(null, 23.0, 94.0, Double.NaN))
+        assertEquals(0.0, air.first(), 0.001)
+        assertTrue(air.last() > 94.0)
+        val spacing = air[1] - air[0]
+        air.zipWithNext { low, high -> assertEquals(spacing, high - low, 0.001) }
+
+        val cold = HourlyForecastDetailPolicy.axisScale(listOf(-13.0, -8.0), zeroBased = false)
+        assertTrue(cold.first() < -13.0)
+        assertTrue(cold.last() > -8.0)
+        val pressure = HourlyForecastDetailPolicy.axisScale(listOf(1020.0, 1020.0), zeroBased = false)
+        assertTrue(pressure.first() in 1000.0..1019.0 && pressure.last() in 1021.0..1030.0)
+        assertEquals(100.0, HourlyForecastDetailPolicy.axisScale(listOf(90.0, 100.0), humidity = true).last(), 0.001)
+        assertTrue(HourlyForecastDetailPolicy.axisScale(listOf(null, 0.0)).last() > 0.0)
+    }
+
     @Test fun hourlySummaryUsesTodayTomorrowAndTheDayAfterInsteadOfAbsoluteDates() {
         val calendar = java.util.Calendar.getInstance().apply {
             set(2026, java.util.Calendar.SEPTEMBER, 21, 10, 0, 0)

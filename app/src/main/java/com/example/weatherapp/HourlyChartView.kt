@@ -3,11 +3,9 @@ package com.example.weatherapp
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ComposeShader
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PorterDuff
 import android.graphics.Path
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -278,10 +276,6 @@ class HourlyChartView @JvmOverloads constructor(
             return u * u * u * y0 + 3f * u * u * t * c1y + 3f * u * t * t * c2y + t * t * t * y1
         }
 
-        val scaleLow = ForecastTemperatureColors.fromDisplay(context, yMin)
-        val scaleHigh = ForecastTemperatureColors.fromDisplay(context, yMax)
-        val temperatureShader = ForecastTemperatureColors.gradient(0f, areaBottom, 0f, top, scaleLow, scaleHigh)
-        // 曲线和淡填充共享同一摄氏温度刻度。
         val areaPath = Path()
         var areaStarted = false
         var areaMinY = areaBottom
@@ -306,16 +300,14 @@ class HourlyChartView @JvmOverloads constructor(
         areaPath.lineTo(ax1, areaBottom)
         areaPath.lineTo(ax0, areaBottom)
         areaPath.close()
-        val fade = LinearGradient(
+        areaPaint.shader = LinearGradient(
             0f, areaMinY, 0f, areaBottom,
-            Color.argb(80, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            Color.argb(80, 120, 190, 255), Color.argb(0, 120, 190, 255), Shader.TileMode.CLAMP
         )
-        areaPaint.shader = ComposeShader(temperatureShader, fade, PorterDuff.Mode.DST_IN)
         canvas.drawPath(areaPath, areaPaint)
         areaPaint.shader = null
 
-        tempPaint.shader = temperatureShader
-        pastLinePaint.shader = temperatureShader
+        // 当前和未来用白线，历史段继续用淡色虚线。
         val pastCurvePath = Path()
         val curvePath = Path()
         var pastCurveStarted = false
@@ -362,7 +354,6 @@ class HourlyChartView @JvmOverloads constructor(
             val v = temps[i] ?: continue
             val x = px[i]
             val y = py[i]
-            tempDotPaint.color = ForecastTemperatureColors.color(ForecastTemperatureColors.fromDisplay(context, v))
             canvas.drawCircle(x, y, dp(3.5f), tempDotPaint)
             canvas.drawText("${v.toInt()}°", x, y - dp(12f), tempLabelPaint)
         }
@@ -374,7 +365,6 @@ class HourlyChartView @JvmOverloads constructor(
             val v = temps[i] ?: continue
             val x = px[i]
             val y = py[i]
-            tempDotPaint.color = ForecastTemperatureColors.color(ForecastTemperatureColors.fromDisplay(context, v))
             if (i == highlightIndex) {
                 canvas.drawCircle(x, y, dp(8f), haloPaint)
                 canvas.drawCircle(x, y, dp(4.5f), tempDotPaint)

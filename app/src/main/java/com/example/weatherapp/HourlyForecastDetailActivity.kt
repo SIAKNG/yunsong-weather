@@ -167,6 +167,7 @@ internal class ForecastWeatherPage(
     private var hourlyMetricPopup: ForecastMetricMenu? = null
     private var hourlyReading: TextView? = null
     private var hourlyMeta: TextView? = null
+    private lateinit var hourlyAxis: View
     val selectedMetric: String? get() = dailyPanel?.selectedMetric?.name ?: hourlyMetric.name
     private val periodLabel get()=if(day==null) "未来48小时" else "当日"
     val summaryMetrics=buildSummaryMetrics()
@@ -486,6 +487,15 @@ internal class ForecastWeatherPage(
             setSelectedIndex(selectedIndex)
             setMetric(hourlyMetric)
         }
+        hourlyAxis = object : View(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                setMeasuredDimension(resolveSize(chart.axisWidth(), widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                chart.drawVerticalScale(canvas, width, height)
+            }
+        }.apply { tag = "forecast_hour_vertical_axis" }
         val card = LinearLayout(this).apply {
             tag = "forecast_hour_chart_card"
             styleForecastChartCard(dark)
@@ -498,6 +508,11 @@ internal class ForecastWeatherPage(
         // The time axis scrolls horizontally inside a chart with its own measured height.
         hourlyScroll.addView(chart, ViewGroup.LayoutParams(chart.totalWidth, ViewGroup.LayoutParams.MATCH_PARENT))
         host.addView(hourlyScroll, FrameLayout.LayoutParams(-1, -1))
+        // 纵轴叠在绘图区内，水平刻度跟图表连在一起；数字本身不随小时滚动。
+        host.addView(hourlyAxis, FrameLayout.LayoutParams(-2, -1, Gravity.END))
+        hourlyScroll.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) chart.setViewportWindow(hourlyScroll.scrollX, right - left)
+        }
         val textExtra = (resources.weatherSp(15f) - dp(15)).coerceAtLeast(0f)
         card.addView(host, LinearLayout.LayoutParams(-1, dp(250) + (textExtra * 4f).roundToInt()))
         parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -586,6 +601,7 @@ internal class ForecastWeatherPage(
             picker.bindForecastMetric(metric)
             hourlyScroll.contentDescription = "48小时${metric.title}逐小时图表，可左右滑动"
             chart.setMetric(metric)
+            hourlyAxis.invalidate()
             updateHourlyReading()
         }
         picker.setOnClickListener {
@@ -637,8 +653,7 @@ private data class HourlyForecastDetailPalette(
     @ColorInt val rain: Int,
     @ColorInt val wind: Int,
     @ColorInt val ultraviolet: Int,
-    @ColorInt val aqi: Int,
-    @ColorInt val barTrack: Int
+    @ColorInt val aqi: Int
 ) {
     companion object {
         fun from(context: Context, dark: Boolean): HourlyForecastDetailPalette {
@@ -655,8 +670,7 @@ private data class HourlyForecastDetailPalette(
                 rain = if (dark) Color.rgb(113, 203, 255) else Color.rgb(28, 129, 211),
                 wind = if (dark) Color.rgb(79, 210, 186) else Color.rgb(0, 132, 121),
                 ultraviolet = if (dark) Color.rgb(186, 145, 244) else Color.rgb(142, 88, 204),
-                aqi = if (dark) Color.rgb(114, 202, 98) else Color.rgb(48, 150, 76),
-                barTrack = ColorUtils.setAlphaComponent(secondary, if (dark) 64 else 46)
+                aqi = if (dark) Color.rgb(114, 202, 98) else Color.rgb(48, 150, 76)
             )
         }
     }
@@ -691,7 +705,6 @@ private class HourlyForecastChartView(
     private val historyDash = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val gradientCache = ForecastChartGradient.Cache()
-    private val readableColors=android.util.SparseIntArray()
     private val segmentPath=Path()
     private var cachedHeight=-1
     private var metric = DailyForecastMetric.TEMPERATURE
@@ -699,33 +712,44 @@ private class HourlyForecastChartView(
     private var referenceValues: List<Double?> = emptyList()
     private var primaryPositions: List<Point?> = emptyList()
     private var referencePositions: List<Point?> = emptyList()
-    private var axis = 0.0..1.0
+    private var scale = HourlyForecastDetailPolicy.axisScale(emptyList())
+    private val axis get() = scale.first()..scale.last()
     private val forecastFill = Path()
     private val historyFill = Path()
     private var areaShader: Shader? = null
-    private var airCeiling = 50.0
-    private var labels: List<String> = emptyList()
+    private var timeLabels: List<String?> = emptyList()
+    private var scaleLabels: List<String?> = emptyList()
     private val referenceColors = intArrayOf(palette.secondary, palette.secondary)
-    private val isBar get() = metric == DailyForecastMetric.RAIN || metric == DailyForecastMetric.AQI
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.secondary
         textAlign = Paint.Align.CENTER
-        textSize = sp(11f)
+        textSize = sp(10f)
+    }
+    private val scalePaint = Paint(textPaint).apply {
+        textAlign = Paint.Align.RIGHT
+        textSize = sp(10.5f)
+        setShadowLayer(dp(1.4f), 0f, 0f, palette.card)
     }
 
-    /** 360dp 常见窄屏内，12 个小时列（11 个间隔）与两侧内边距可完整同屏。 */
+    /** 列间距随字体上限放大，绘图区由可滚动时间轴和固定纵轴组成。 */
     private val chartFontScale get() = maxOf(1f, sp(11f) / dp(11f))
     val hourStepPx: Float get() = dp(HourlyForecastDetailPolicy.HOUR_STEP_DP) * chartFontScale
     private val edgeInsetPx: Float get() = dp(HourlyForecastDetailPolicy.EDGE_INSET_DP) * chartFontScale
     private val initialSelectionIndex: Int
         get() = points.indexOfFirst { !it.isHistorical }.takeIf { it >= 0 } ?: 0
     private val initialSelectionX: Float get() = xAt(initialSelectionIndex)
+    private val rightInsetPx: Float get() = maxOf(edgeInsetPx, axisWidth().toFloat())
     val totalWidth: Int
-        get() = (edgeInsetPx * 2f + hourStepPx * (points.size - 1).coerceAtLeast(0)).roundToInt().coerceAtLeast(1)
+        get() = (edgeInsetPx + rightInsetPx + hourStepPx * (points.size - 1).coerceAtLeast(0)).roundToInt().coerceAtLeast(1)
 
     fun setPoints(value: List<ForecastHour>) {
         points = value
+        timeLabels = value.mapIndexed { index, hour ->
+            HourlyForecastDetailPolicy.timeAxisLabel(hour.time).takeIf {
+                HourlyForecastDetailPolicy.shouldShowTimeLabel(index)
+            }
+        }
         selectedIndex = selectedIndex.coerceIn(0, max(0, points.lastIndex))
         selectionContentX = xAt(selectedIndex)
         setMetric(metric)
@@ -736,24 +760,20 @@ private class HourlyForecastChartView(
         metric = value
         primaryValues = points.map { if (metric == DailyForecastMetric.TEMPERATURE) it.temperature else metric.value(it) }
         referenceValues = if (metric == DailyForecastMetric.TEMPERATURE) points.map { it.feelsLike } else emptyList()
-        airCeiling = if (metric == DailyForecastMetric.AQI) primaryValues.filterNotNull().maxOrNull()?.coerceAtLeast(50.0) ?: 50.0 else 50.0
-        val finite = (primaryValues + referenceValues).filterNotNull().filter(Double::isFinite)
-        val low = finite.minOrNull() ?: 0.0
-        val high = finite.maxOrNull() ?: 1.0
-        axis = when (metric) {
-            DailyForecastMetric.TEMPERATURE, DailyForecastMetric.PRESSURE -> {
-                val minimumSpan = if (metric == DailyForecastMetric.TEMPERATURE) 5.0 else 4.0
-                val inset = maxOf((minimumSpan - (high - low)) / 2.0, (high - low) * .08)
-                (low - inset)..(high + inset)
+        scale = HourlyForecastDetailPolicy.axisScale(
+            primaryValues + referenceValues,
+            zeroBased = metric != DailyForecastMetric.TEMPERATURE && metric != DailyForecastMetric.PRESSURE,
+            percent = metric == DailyForecastMetric.RAIN,
+            humidity = metric == DailyForecastMetric.HUMIDITY
+        )
+        val usedLabels = mutableSetOf<String>()
+        scaleLabels = scale.map { value ->
+            val label = when (metric) {
+                DailyForecastMetric.AQI -> value.roundToInt().toString()
+                DailyForecastMetric.RAIN, DailyForecastMetric.HUMIDITY -> "${value.roundToInt()}%"
+                else -> WeatherSettings.metricAxisText(context, metric.kind, value)
             }
-            else -> 0.0..(high * 1.08).coerceAtLeast(1.0)
-        }
-        labels = primaryValues.map { reading ->
-            if (reading == null || !reading.isFinite()) "—" else when (metric) {
-                DailyForecastMetric.AQI -> reading.roundToInt().toString()
-                DailyForecastMetric.WIND -> WeatherSettings.windSpeedValue(context, reading, null)
-                else -> metric.text(context, reading)
-            }
+            label.takeIf(usedLabels::add)
         }
         cachedHeight = -1
         invalidate()
@@ -796,7 +816,8 @@ private class HourlyForecastChartView(
             maxScroll = maxScroll,
             initialX = initialSelectionX,
             viewportWidth = viewport,
-            edgeInset = edgeInsetPx
+            edgeInset = edgeInsetPx,
+            rightInset = rightInsetPx
         )
     }
 
@@ -825,68 +846,77 @@ private class HourlyForecastChartView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (points.isEmpty()) return
-        val headerBaseline = maxOf(dp(18f), sp(14f))
-        val valueBaseline = headerBaseline + maxOf(dp(20f), sp(20f))
-        val graphTop = valueBaseline + dp(10f)
-        val graphBottom = height - dp(9f)
+        val graphTop = graphTop()
+        val graphBottom = graphBottom(height)
         if (graphBottom <= graphTop) return
 
-        for (i in 0..4) {
-            val y = graphTop + (graphBottom - graphTop) * i / 4f
+        scale.indices.forEach { index ->
+            val y = gridY(index, graphTop, graphBottom)
             canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
         }
-        points.indices.filter(HourlyForecastDetailPolicy::shouldShowTimeLabel).forEach { index ->
+        timeLabels.forEachIndexed { index, label ->
+            if (label == null) return@forEachIndexed
             verticalGuidePaint.color = colorForIndex(palette.grid, index)
-            canvas.drawLine(xAt(index), graphTop, xAt(index), graphBottom, verticalGuidePaint)
+            val x = xAt(index)
+            canvas.drawLine(x, graphTop, x, graphBottom, verticalGuidePaint)
+            if (index != selectedIndex) {
+                drawTimeLabel(canvas, index, label, graphBottom + dp(7f) - textPaint.ascent())
+            }
         }
 
         val colors = metric.colors
-        if (isBar) {
-            val maximum = if (metric == DailyForecastMetric.AQI) airCeiling else 100.0
-            drawBars(canvas, primaryValues, graphTop, graphBottom,
-                if (metric == DailyForecastMetric.AQI) palette.aqi else palette.rain) {
-                (it / maximum).toFloat().coerceIn(0f, 1f)
-            }
-        } else {
-            if (cachedHeight != height) {
-                cachedHeight = height
-                primaryPositions = positions(primaryValues, graphTop, graphBottom)
-                referencePositions = positions(referenceValues, graphTop, graphBottom)
-                buildAreaPaths(graphBottom)
-                val fade = LinearGradient(0f, graphTop, 0f, graphBottom,
-                    Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                areaShader = ComposeShader(seriesGradient(colors, graphTop, graphBottom), fade, PorterDuff.Mode.DST_IN)
-            }
-            fillPaint.color = Color.WHITE
-            fillPaint.shader = areaShader
-            fillPaint.alpha = 86
-            canvas.drawPath(forecastFill, fillPaint)
-            fillPaint.alpha = 32
-            canvas.drawPath(historyFill, fillPaint)
-            fillPaint.shader = null
-            fillPaint.alpha = 255
-            if (referencePositions.isNotEmpty()) {
-                drawSeries(canvas, referencePositions, referenceColors, graphTop, graphBottom, dp(1.7f), true)
-            }
-            drawSeries(canvas, primaryPositions, colors, graphTop, graphBottom, dp(2.5f))
-            val historical = points[selectedIndex].isHistorical
-            pointAtSelection(primaryPositions)?.let { point ->
-                drawSelectedPoint(canvas, point, seriesColor(colors, point.y, graphTop, graphBottom), historical)
-            }
-            if (referencePositions.isNotEmpty()) {
-                drawSelectedPoint(canvas, pointAtSelection(referencePositions), palette.secondary, historical)
-            }
+        if (cachedHeight != height) {
+            cachedHeight = height
+            primaryPositions = positions(primaryValues, graphTop, graphBottom)
+            referencePositions = positions(referenceValues, graphTop, graphBottom)
+            buildAreaPaths(graphBottom)
+            val fade = LinearGradient(0f, graphTop, 0f, graphBottom,
+                Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            areaShader = ComposeShader(seriesGradient(colors, graphTop, graphBottom), fade, PorterDuff.Mode.DST_IN)
         }
-
-        val first = if (viewportWidth > 0) kotlin.math.floor((viewportScrollX - edgeInsetPx) / hourStepPx).toInt() - 2 else 0
-        val last = if (viewportWidth > 0) kotlin.math.ceil((viewportScrollX + viewportWidth - edgeInsetPx) / hourStepPx).toInt() + 2 else points.lastIndex
-        for (index in first.coerceAtLeast(0)..last.coerceAtMost(points.lastIndex)) {
-            val emphasis = selectionEmphasisForIndex(index)
-            drawTimeLabel(canvas, index, headerBaseline, emphasis)
-            drawMetricLabel(canvas, labels[index], xAt(index), valueBaseline, readingAccent(index), emphasis, index,
-                alwaysAccent = metric == DailyForecastMetric.TEMPERATURE)
+        fillPaint.color = Color.WHITE
+        fillPaint.shader = areaShader
+        fillPaint.alpha = 86
+        canvas.drawPath(forecastFill, fillPaint)
+        fillPaint.alpha = 32
+        canvas.drawPath(historyFill, fillPaint)
+        fillPaint.shader = null
+        fillPaint.alpha = 255
+        if (referencePositions.isNotEmpty()) {
+            drawSeries(canvas, referencePositions, referenceColors, graphTop, graphBottom, dp(1.7f), true)
+        }
+        drawSeries(canvas, primaryPositions, colors, graphTop, graphBottom, dp(2.5f))
+        val historical = points[selectedIndex].isHistorical
+        pointAtSelection(primaryPositions)?.let { point ->
+            drawSelectedPoint(canvas, point, seriesColor(colors, point.y, graphTop, graphBottom), historical)
+        }
+        if (referencePositions.isNotEmpty()) {
+            drawSelectedPoint(canvas, pointAtSelection(referencePositions), palette.secondary, historical)
         }
     }
+
+    fun axisWidth(): Int = maxOf(dp(40f), sp(10.5f) * 3.6f).roundToInt()
+
+    fun drawVerticalScale(canvas: Canvas, width: Int, height: Int) {
+        val top = graphTop()
+        val bottom = graphBottom(height)
+        if (bottom <= top) return
+        scaleLabels.forEachIndexed { index, label ->
+            if (label == null) return@forEachIndexed
+            val y = gridY(index, top, bottom)
+            val fullSize = sp(10.5f)
+            scalePaint.textSize = fullSize
+            val available = (width - dp(7f)).coerceAtLeast(1f)
+            val labelWidth = scalePaint.measureText(label)
+            if (labelWidth > available) scalePaint.textSize = fullSize * available / labelWidth
+            canvas.drawText(label, width - dp(2f), y - (scalePaint.ascent() + scalePaint.descent()) / 2f, scalePaint)
+        }
+    }
+
+    private fun graphTop(): Float = maxOf(dp(14f), sp(11f))
+    private fun graphBottom(height: Int): Float = height - dp(14f) - sp(10f)
+    private fun gridY(index: Int, top: Float, bottom: Float): Float =
+        HourlyForecastDetailPolicy.metricY(scale[index], scale.first(), scale.last(), top, bottom)
 
     private fun buildAreaPaths(bottom: Float) {
         forecastFill.reset()
@@ -903,54 +933,7 @@ private class HourlyForecastChartView(
         }
     }
 
-    /** 降水与空气质量均使用有底框的柱形：无数据/零值仍保留低对比灰蓝槽位。 */
-    private fun drawBars(
-        canvas: Canvas,
-        values: List<Double?>,
-        graphTop: Float,
-        graphBottom: Float,
-        @ColorInt baseColor: Int,
-        normalize: (Double) -> Float
-    ) {
-        values.forEachIndexed { index, rawValue ->
-            val emphasis = selectionEmphasisForIndex(index)
-            val barWidth = dp(HourlyForecastDetailPolicy.barWidthDp(emphasis))
-            val left = xAt(index) - barWidth / 2f
-            val right = xAt(index) + barWidth / 2f
-            // 常规窄柱可保持柔和圆端；焦点放大到 24dp 时半径封顶为 5dp，
-            // 让它自然过渡成圆角矩形，而不是被拉宽的胶囊形。
-            val radius = minOf(barWidth / 2f, dp(5f))
-            val visibleLeft = viewportScrollX.toFloat()
-            val visibleRight = visibleLeft + viewportWidth
-            // 边缘只保留完整数据列，避免 12 小时紧凑视图露出下一列的一半灰色底框。
-            if (viewportWidth > 0 && (left < visibleLeft || right > visibleRight)) return@forEachIndexed
-            fillPaint.shader = null
-            fillPaint.color = colorForIndex(palette.barTrack, index)
-            canvas.drawRoundRect(
-                left, graphTop, right, graphBottom, radius, radius,
-                fillPaint
-            )
-            val value = rawValue?.takeIf(Double::isFinite) ?: return@forEachIndexed
-            val ratio = normalize(value)
-            if (ratio <= 0f) return@forEachIndexed
-            val filledTop = (graphBottom - (graphBottom - graphTop) * ratio)
-                .coerceAtMost(graphBottom - dp(2f))
-            val colors = if (baseColor == palette.aqi) ForecastChartGradient.air else ForecastChartGradient.rain
-            // Paint 先用于半透明的灰色底轨；Shader 会继承 Paint 颜色的 alpha。
-            // 必须在绘制彩色填充前还原不透明白色，否则绿色/蓝色会被底轨透明度稀释。
-            fillPaint.color = Color.WHITE
-            fillPaint.alpha = if (points[index].isHistorical) 122 else 255
-            fillPaint.shader = if (baseColor == palette.aqi) null else gradientCache.shader(colors, graphTop, graphBottom)
-            if (baseColor == palette.aqi) {
-                fillPaint.color = AirQualityScale.color(value)
-                fillPaint.alpha = if (points[index].isHistorical) 122 else 255
-            }
-            canvas.drawRoundRect(left, filledTop, right, graphBottom, radius, radius, fillPaint)
-        }
-        fillPaint.shader = null
-    }
-
-    /** 历史小时到当前小时的唯一连接段采用虚线，且历史点、柱、时间一起降低透明度。 */
+    /** 历史小时段使用淡色虚线，体感参考折线统一使用虚线。 */
     private fun drawSeries(canvas: Canvas, positions: List<Point?>, colors: IntArray, top: Float, bottom: Float, stroke: Float, dashed: Boolean = false) {
         linePaint.strokeWidth = stroke
         linePaint.shader = seriesGradient(colors, top, bottom)
@@ -972,121 +955,30 @@ private class HourlyForecastChartView(
         // 数据点只在当前高亮位置绘制，非选中小时保留连续折线，避免压缩到 12 列后变成密集锯齿点阵。
     }
 
-    private fun seriesGradient(colors: IntArray, top: Float, bottom: Float): Shader =
-        if (colors === ForecastChartGradient.temperature) gradientCache.temperatureShader(axis.start, axis.endInclusive, top, bottom)
-        else gradientCache.shader(colors, top, bottom)
-
-    private fun seriesColor(colors: IntArray, y: Float, top: Float, bottom: Float): Int =
-        if (colors === ForecastChartGradient.temperature) {
-            val fraction = ((bottom - y) / (bottom - top)).coerceIn(0f, 1f)
-            ForecastTemperatureColors.color(axis.start + (axis.endInclusive - axis.start) * fraction)
-        } else ForecastChartGradient.colorAt(colors, y, top, bottom)
-
-    private fun selectionEmphasisForIndex(index: Int): Float =
-        HourlyForecastDetailPolicy.selectionEmphasis((xAt(index) - selectionContentX) / hourStepPx)
-
-    /** 与多日页一致：同一文本从普通态连续过渡到轨道色、粗字和放大态。 */
-    private fun drawMetricLabel(
-        canvas: Canvas,
-        value: String,
-        x: Float,
-        baseline: Float,
-        @ColorInt accent: Int,
-        emphasis: Float,
-        index: Int,
-        alwaysAccent: Boolean = false,
-        trailingSpace: Float = 0f
-    ): Float? {
-        val focus = emphasis.coerceIn(0f, 1f)
-        textPaint.style = Paint.Style.FILL
-        textPaint.pathEffect = null
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = sp(10f * HourlyForecastDetailPolicy.metricLabelScale(focus))
-        textPaint.typeface = if (focus >= .48f) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        val cachedColorIndex=readableColors.indexOfKey(accent)
-        val readableAccent=if(cachedColorIndex>=0) readableColors.valueAt(cachedColorIndex) else {
-            var candidate=accent
-            repeat(8) {if(ColorUtils.calculateContrast(candidate,palette.background)<4.5) candidate=ColorUtils.blendARGB(candidate,palette.primary,.18f)}
-            if(readableColors.size()>=4096) readableColors.clear()
-            readableColors.put(accent,candidate);candidate
-        }
-        textPaint.color = ColorUtils.blendARGB(
-            colorForIndex(palette.secondary, index),
-            colorForIndex(readableAccent, index),
-            if (alwaysAccent) 1f else focus
-        )
-        // Keep the focused reading within its own hour even when it is bold or has a percent sign.
-        val gap = dp(1.5f)
-        val cellLeft = if (index == 0) gap else x - hourStepPx / 2f + gap
-        val cellRight = if (index == points.lastIndex) width - gap else x + hourStepPx / 2f - gap
-        val available = (cellRight - cellLeft - trailingSpace).coerceAtLeast(1f)
-        val measured = textPaint.measureText(value)
-        if (measured > available) textPaint.textSize *= available / measured
-        val halfWidth = minOf(available, textPaint.measureText(value)) / 2f
-        val safeX = (x - trailingSpace / 2f).coerceIn(cellLeft + halfWidth,
-            (cellRight - trailingSpace - halfWidth).coerceAtLeast(cellLeft + halfWidth))
-        val right = safeX + halfWidth
-        val visibleLeft = viewportScrollX.toFloat()
-        val visibleRight = visibleLeft + viewportWidth
-        if (viewportWidth > 0 && (safeX - halfWidth < visibleLeft || right + trailingSpace > visibleRight)) return null
-        canvas.drawText(value, safeX, baseline, textPaint)
-        return right
+    private fun seriesGradient(colors: IntArray, top: Float, bottom: Float): Shader = when {
+        colors === ForecastChartGradient.temperature -> gradientCache.temperatureShader(axis.start, axis.endInclusive, top, bottom)
+        colors === ForecastChartGradient.air -> gradientCache.airShader(axis.start, axis.endInclusive, top, bottom)
+        else -> gradientCache.shader(colors, top, bottom)
     }
 
-    /**
-     * 顶部时间轴以六小时为基础刻度；当前连续高亮列额外显示其具体时刻并随焦点放大。
-     * 紧邻的常规刻度暂避让，防止 26dp 列距内两个时间标签彼此挤压。
-     */
-    private fun drawTimeLabel(canvas: Canvas, index: Int, baseline: Float, emphasis: Float) {
-        val regularTick = HourlyForecastDetailPolicy.shouldShowTimeLabel(index)
-        val highlightedIndex = indexAtContent(selectionContentX)
-        val isHighlighted = index == highlightedIndex
-        if (!regularTick && !isHighlighted) return
-        if (regularTick && !isHighlighted && kotlin.math.abs(index - highlightedIndex) <= 1) return
-        // 连续焦点位于两列之间时只让最近的一列承载时间文字，避免两份“明日 xx时”
-        // 同时放大后重叠；跨过中点时两侧字号权重相同，切换不会产生尺寸跳变。
-        val focus = if (isHighlighted) emphasis.coerceAtLeast(.5f) else 0f
-        val label = HourlyForecastDetailPolicy.timeAxisLabel(points[index].time)
-        textPaint.style = Paint.Style.FILL
-        textPaint.pathEffect = null
-        textPaint.textSize = sp(9.5f * (1f + .36f * focus))
-        textPaint.typeface = if (focus >= .48f) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        textPaint.color = ColorUtils.blendARGB(
-            colorForIndex(palette.secondary, index),
-            colorForIndex(palette.primary, index),
-            focus
-        )
-        val labelWidth = textPaint.measureText(label)
-        val isFirst = index == 0
-        val isLast = index == points.lastIndex
-        val drawX: Float
-        val labelLeft: Float
-        val labelRight: Float
-        when {
-            isFirst -> {
-                textPaint.textAlign = Paint.Align.LEFT
-                drawX = 0f
-                labelLeft = 0f
-                labelRight = labelWidth
-            }
-            isLast -> {
-                textPaint.textAlign = Paint.Align.RIGHT
-                drawX = width.toFloat()
-                labelLeft = width - labelWidth
-                labelRight = width.toFloat()
-            }
-            else -> {
-                textPaint.textAlign = Paint.Align.CENTER
-                drawX = xAt(index)
-                labelLeft = drawX - labelWidth / 2f
-                labelRight = drawX + labelWidth / 2f
-            }
+    private fun seriesColor(colors: IntArray, y: Float, top: Float, bottom: Float): Int {
+        val fraction = ((bottom - y) / (bottom - top)).coerceIn(0f, 1f)
+        val value = axis.start + (axis.endInclusive - axis.start) * fraction
+        return when {
+            colors === ForecastChartGradient.temperature -> ForecastTemperatureColors.color(value)
+            colors === ForecastChartGradient.air -> AirQualityScale.color(value)
+            else -> ForecastChartGradient.colorAt(colors, y, top, bottom)
         }
-        // HorizontalScrollView 会裁剪内容，但这里先跳过“半个字”的标签，避免滚动边界
-        // 留下被截断的时间数字。
+    }
+
+    /** 只绘制随图表滚动的六小时常规刻度。选中时刻由读数下方单独显示。 */
+    private fun drawTimeLabel(canvas: Canvas, index: Int, label: String, baseline: Float) {
+        textPaint.color = colorForIndex(palette.secondary, index)
+        val half = textPaint.measureText(label) / 2f
+        val drawX = xAt(index).coerceIn(half, (width - half).coerceAtLeast(half))
         val visibleLeft = viewportScrollX.toFloat()
         val visibleRight = visibleLeft + viewportWidth
-        if (viewportWidth > 0 && (labelLeft < visibleLeft || labelRight > visibleRight)) return
+        if (viewportWidth > 0 && (drawX - half < visibleLeft || drawX + half > visibleRight)) return
         canvas.drawText(label, drawX, baseline, textPaint)
     }
 
@@ -1109,8 +1001,9 @@ private class HourlyForecastChartView(
         val left = kotlin.math.floor(raw).toInt()
         val right = (left + 1).coerceAtMost(points.lastIndex)
         val fraction = raw - left
-        val from = positions[left] ?: return positions[right]
-        val to = positions[right] ?: return from
+        val selected = positions.getOrNull(selectedIndex) ?: return null
+        val from = positions[left] ?: return selected
+        val to = positions[right] ?: return selected
         val curveFraction = ForecastCurveInterpolator.easingAtContentFraction(fraction)
         return Point(selectionContentX, from.y + (to.y - from.y) * curveFraction)
     }
